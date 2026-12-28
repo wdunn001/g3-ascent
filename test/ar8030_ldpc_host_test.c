@@ -225,7 +225,15 @@ static void test_decode_iteration_limits(ar8030_ldpc_rate rate) {
     corrupt_llr(llr, word, 200, 3u);
 
     assert(ar8030_ldpc_decode_word_at(rate, llr, NULL, 1, dec, NULL) > 0);
-    assert(ar8030_ldpc_decode_word_at(rate, llr, NULL, -4, dec, NULL) > 0); /* <=0 -> default 12, still fails */
+
+    /* max_iters <= 0 uses AR8030_LDPC_MAX_ITERS; negative must match 0 on the same LLRs. */
+    uint8_t dec_def[L];
+    const int fail_neg = ar8030_ldpc_decode_word_at(rate, llr, NULL, -4, dec, NULL);
+    const int fail_def = ar8030_ldpc_decode_word_at(rate, llr, NULL, 0, dec_def, NULL);
+    assert(fail_neg == fail_def);
+    if (fail_def == 0) {
+        assert(!memcmp(dec, dec_def, sizeof dec));
+    }
 
     /* max_iters 0 uses AR8030_LDPC_MAX_ITERS */
     const int mild = rate == AR8030_LDPC_R12 ? 45 : rate == AR8030_LDPC_R34 ? 35 : 40;
