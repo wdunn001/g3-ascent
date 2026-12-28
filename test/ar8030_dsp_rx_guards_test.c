@@ -50,7 +50,8 @@ static void test_ddc_guards(void) {
     EXPECT_EQ(ar8030_ddc_init(&d, 35, 96, 7), -1);
     EXPECT_EQ(ar8030_ddc_init(&d, 35, 96, 8), 0);
     EXPECT_EQ(ar8030_ddc_init(&d, 35, 96, 264), -1);
-    EXPECT_EQ(ar8030_ddc_init(&d, 35, 96, 256), -1); /* not multiple of 8 */
+    EXPECT_EQ(ar8030_ddc_init(&d, 35, 96, 256), 0);
+    ar8030_ddc_free(&d);
     EXPECT_EQ(ar8030_ddc_init(&d, 35, 96, 16), 0);
     ar8030_ddc_free(&d);
     ar8030_ddc_free(NULL);
@@ -66,7 +67,8 @@ static void test_ddc_guards(void) {
 }
 
 static void test_cp_sync_guards(void) {
-    ar8030_cf buf[4096];
+    enum { VALID_ANT_LEN = AR8030_DL_SYMBOLS * AR8030_SYM_5M + 16 };
+    ar8030_cf buf[VALID_ANT_LEN];
     const ar8030_cf *ant[AR8030_MAX_ANT] = { buf };
     int off;
     float eps;
@@ -77,7 +79,7 @@ static void test_cp_sync_guards(void) {
     EXPECT_EQ(ar8030_cp_sync_5m(ant, 1, 4096, -1, 10, &off, &eps), -1);
     EXPECT_EQ(ar8030_cp_sync_5m(ant, 1, 4096, 0, 0, &off, &eps), -1);
     EXPECT_EQ(ar8030_cp_sync_5m(ant, 1, 100, 0, 200, &off, &eps), -2);
-    EXPECT_EQ(ar8030_cp_sync_5m(ant, 1, 50000, 0, 10, &off, &eps), 0);
+    EXPECT_EQ(ar8030_cp_sync_5m(ant, 1, VALID_ANT_LEN, 0, 10, &off, &eps), 0);
 }
 
 static void test_extract_guards(void) {
