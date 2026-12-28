@@ -98,7 +98,6 @@ static int run_burst(const run_cfg *cfg, int m, int mcs, double snr_db, double c
 static int run_moving(int m, int mcs, double echo, double snr_db, int gone, int follow) {
     static ar8030_ci16 x[LEN][2];
     static uint8_t sent[2 * WORDS][L];
-    run_cfg cfg = { .follow = follow, .near = 0, .wipe_from = -1, .wipe_count = 0, .decode_halves = 1 };
     CHECK(burst_test_moving(&g_tab, mcs, echo, snr_db, gone, 41u + (uint32_t)mcs, x, sent) > 0);
     const int32_t w[2][2] = { { 16384, 0 }, { 0, 0 } };
     ar8030_ci16 dc[2];
