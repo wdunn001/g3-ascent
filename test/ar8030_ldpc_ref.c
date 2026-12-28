@@ -143,6 +143,7 @@ void ar8030_ldpc_ref_encode(const ar8030_ldpc_ref_mat *code, uint8_t word[AR8030
         for (int r = 0; r < code->rows; r++) odd ^= unit[r * AR8030_LDPC_Z + i] & 1u;
         if (odd) left = i;
     }
+    /* Syndrome-based parity fill (same as burst/rx_wide syndrome_at encoders at every rate). */
     for (int i = 0; i < AR8030_LDPC_Z; i++) {
         for (int r = 0; r < code->rows; r++) {
             word[k + (size_t)((i - left + AR8030_LDPC_Z) % AR8030_LDPC_Z)] ^= sum[r * AR8030_LDPC_Z + i] & 1u;
@@ -152,11 +153,8 @@ void ar8030_ldpc_ref_encode(const ar8030_ldpc_ref_mat *code, uint8_t word[AR8030
     ar8030_ldpc_ref_syndrome(code, word, sum);
     for (int r = 0; r + 1 < code->rows; r++) {
         for (int i = 0; i < AR8030_LDPC_Z; i++) {
-            uint8_t v = (uint8_t)(sum[r * AR8030_LDPC_Z + i] & 1u);
-            if (r != 0) v ^= word[k + r * AR8030_LDPC_Z + i];
-            /* Rate 1/2 only: row 5 also XORs p0 (IEEE 802.16e dual-diagonal at col 12). */
-            if (r == 5 && code->rows == AR8030_LDPC_ROWS) v ^= word[k + i];
-            word[k + (r + 1) * AR8030_LDPC_Z + i] = v & 1u;
+            word[k + (r + 1) * AR8030_LDPC_Z + i] =
+                (uint8_t)((sum[r * AR8030_LDPC_Z + i] & 1u) ^ (r ? word[k + r * AR8030_LDPC_Z + i] : 0u));
         }
     }
 }
