@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# lane/a-test-osdlink host tests — run from repo root (cc only).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+OSD_CC=(cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen)
+OSD_OBJ=(service/fpvos_osd_link.c -lpthread)
+
+"${OSD_CC[@]}" test/fpvos_osd_link_wire_test.c "${OSD_OBJ[@]}" -o /tmp/fpvos_osd_link_wire_test
+/tmp/fpvos_osd_link_wire_test
+
+"${OSD_CC[@]}" test/fpvos_osd_link_session_test.c "${OSD_OBJ[@]}" -o /tmp/fpvos_osd_link_session_test
+/tmp/fpvos_osd_link_session_test

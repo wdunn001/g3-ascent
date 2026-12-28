@@ -22,13 +22,33 @@ static int64_t mono_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+static void osd_link_fail(fpvos_osd_link *l) {
+    pthread_mutex_destroy(&l->mu);
+    memset(l, 0, sizeof *l);
+    l->fd = -1;
+}
+
 int fpvos_osd_link_open(fpvos_osd_link *l, const char *run_root) {
+    if (l->fd >= 0)
+        fpvos_osd_link_close(l);
     memset(l, 0, sizeof *l);
     pthread_mutex_init(&l->mu, NULL);
+    l->fd = -1;
     l->to.sun_family = AF_UNIX;
-    int n = snprintf(l->to.sun_path, sizeof l->to.sun_path, "%s/fpvos/" TG_OSD_UI_SOCKET_FILE, run_root);
-    l->fd = (n > 0 && (size_t)n < sizeof l->to.sun_path) ? socket(AF_UNIX, SOCK_DGRAM, 0) : -1;
-    if (l->fd < 0) return -1;
+    if (!run_root) {
+        osd_link_fail(l);
+        return -1;
+    }
+    const int n = snprintf(l->to.sun_path, sizeof l->to.sun_path, "%s/fpvos/" TG_OSD_UI_SOCKET_FILE, run_root);
+    if (n <= 0 || (size_t)n >= sizeof l->to.sun_path) {
+        osd_link_fail(l);
+        return -1;
+    }
+    l->fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (l->fd < 0) {
+        osd_link_fail(l);
+        return -1;
+    }
     (void)fcntl(l->fd, F_SETFD, FD_CLOEXEC);
     const int room = 4 * (int)sizeof(fpvos_osd_msg); /* macOS (host test) allows 2 KB otherwise */
     (void)setsockopt(l->fd, SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
