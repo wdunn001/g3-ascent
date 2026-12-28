@@ -173,16 +173,18 @@ static void test_receive_no_sync(void) {
 
 /* ar8030_rx_wide.h: symbol 0 begins within reach of at; coherence must exceed 0.4 or receive fails. */
 static void test_receive_reach_and_coherence(void) {
-    enum { LEN = LEAD + 27 * 2176 + 400 };
+    enum { SHIFT = 500, LEN = LEAD + SHIFT + 27 * 2176 + 400 };
     static ar8030_cf x[LEN];
     static ar8030_burst_wide b;
     static uint8_t sent[2][AR8030_BYTES_WIDE];
     synthesize(20, 6, 28.0, 0.5, x, LEN, LEAD, sent);
     assert(ar8030_receive_wide(20, x, LEN, LEAD, 200, 0, &b) == 0);
     assert(b.coherence >= 0.4f);
-    synthesize(20, 6, 28.0, 0.5, x, LEN, LEAD + 500, sent);
+    synthesize(20, 6, 28.0, 0.5, x, LEN, LEAD + SHIFT, sent);
     assert(ar8030_receive_wide(20, x, LEN, LEAD, 50, 0, &b) == -1);
-    assert(ar8030_receive_wide(20, x, LEN, LEAD + 500, 80, 0, &b) == 0);
+    assert(ar8030_receive_wide(20, x, LEN, LEAD + SHIFT, 80, 0, &b) == 0);
+    /* Full 27 symbols are required; truncating the shifted burst must fail. */
+    assert(ar8030_receive_wide(20, x, LEAD + SHIFT + burst_need(20) - 1, LEAD + SHIFT, 80, 0, &b) == -1);
     synthesize(20, 6, 3.0, 0.0, x, LEN, LEAD, sent);
     assert(ar8030_receive_wide(20, x, LEN, LEAD, 200, 0, &b) == -1);
 }
