@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane/a-test-dsprx — host tests for service/ar8030_dsp_rx.c (cc + python3 only).
+# lane/a-test-dsprx - host tests for service/ar8030_dsp_rx.c (cc + python3 only).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
