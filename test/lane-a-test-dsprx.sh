@@ -6,24 +6,25 @@ cd "$ROOT"
 
 RX="service/ar8030_dsp_rx.c"
 LDPC="service/ar8030_ldpc.c"
+SRC=("$RX" "$LDPC")
 CFLAGS=(-std=c11 -Wall -Wextra -Werror -Iinclude)
 
-cc "${CFLAGS[@]}" "$RX" test/ar8030_dsp_rx_guards_test.c -lm -o /tmp/ar8030_dsp_rx_guards_test
+cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_guards_test.c -lm -o /tmp/ar8030_dsp_rx_guards_test
 /tmp/ar8030_dsp_rx_guards_test
 
-cc "${CFLAGS[@]}" "$RX" test/ar8030_dsp_rx_resampler_nco_test.c -lm -o /tmp/ar8030_dsp_rx_resampler_nco_test
+cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_resampler_nco_test.c -lm -o /tmp/ar8030_dsp_rx_resampler_nco_test
 /tmp/ar8030_dsp_rx_resampler_nco_test
 
-cc "${CFLAGS[@]}" "$RX" test/ar8030_dsp_rx_fft_sync_test.c -lm -o /tmp/ar8030_dsp_rx_fft_sync_test
+cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_fft_sync_test.c -lm -o /tmp/ar8030_dsp_rx_fft_sync_test
 /tmp/ar8030_dsp_rx_fft_sync_test
 
-cc "${CFLAGS[@]}" "$RX" test/ar8030_dsp_rx_slot_chain_test.c -lm -o /tmp/ar8030_dsp_rx_slot_chain_test
+cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_slot_chain_test.c -lm -o /tmp/ar8030_dsp_rx_slot_chain_test
 /tmp/ar8030_dsp_rx_slot_chain_test
 
-cc "${CFLAGS[@]}" "$RX" test/ar8030_dsp_rx_pilot_wide_test.c -lm -o /tmp/ar8030_dsp_rx_pilot_wide_test
+cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_pilot_wide_test.c -lm -o /tmp/ar8030_dsp_rx_pilot_wide_test
 /tmp/ar8030_dsp_rx_pilot_wide_test
 
-cc "${CFLAGS[@]}" "$RX" "$LDPC" test/ar8030_dsp_rx_words_test.c -lm -o /tmp/ar8030_dsp_rx_words_test
+cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_words_test.c -lm -o /tmp/ar8030_dsp_rx_words_test
 /tmp/ar8030_dsp_rx_words_test
 
 python3 test/ar8030_dsp_rx_pilot_ref.py
