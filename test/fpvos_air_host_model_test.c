@@ -51,10 +51,10 @@ static void test_can_strings(void) {
         { "Ascent Lite", 19, 0 },
         { "Ascent Lite+", 26, 0 },
         { "Ascent GT Pro 4W", 34, 1 },
-        { "Ascent Lite+ but not GT Pro", 26, 0 },
-        /* substring order: Lite+ before Lite */
+        /* strstr order in fpvos_air_can: GT Pro, then P1, Draco, Ascent Lite+, Ascent Lite */
+        { "Ascent Lite+ but not GT Pro", 34, 1 },
         { "Ascent Lite+ Extra", 26, 0 },
-        { "Not Ascent Lite+ still Ascent Lite", 19, 0 },
+        { "Not Ascent Lite+ still Ascent Lite", 26, 0 },
         { "GT Pro without Ascent", 34, 1 },
     };
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
