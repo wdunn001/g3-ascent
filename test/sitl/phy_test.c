@@ -146,12 +146,18 @@ static void narrow(int mcs, double ppm, double loss, int want) {
     fpvos_rx_get_stats(rx, &st);
     printf("5 MHz MCS %d, %.2f ppm, %.0f dB: slots %llu, bursts %llu, locked %llu, rhythm %d, cycle %.2f us\n", mcs, ppm, loss, (unsigned long long)st.slots_ok, (unsigned long long)st.bursts_detected,
            (unsigned long long)st.bursts_locked, st.rhythm_locked, st.cycle_us);
-    if (want) assert(st.rhythm_locked && st.bursts_locked > MS / 6 - 6);
+    if (want < 0) assert(!st.rhythm_locked && st.bursts_locked == 0);
+    else if (want) assert(st.rhythm_locked && st.bursts_locked > MS / 6 - 6);
     fpvos_rx_destroy(rx);
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
     narrow(0, 1.145, 70.0, 1);
+    /* Two crystals of 10 ppm, or a little less and some Doppler: any air unit has to be found, as nobody knows how far off it is */
+    for (int ppm = -10; ppm <= 12; ppm++) narrow(0, ppm + 0.03 * ppm, 70.0, 1);
+    narrow(3, -9.3, 95.0, 1), narrow(3, 11.6, 95.0, 1);
+    narrow(0, 1.145, 140.0, -1);
     static const int k_mcs[] = { -1, 0, 3, 5, 6, 8, 10 };
     static const double k_snr[] = { 2, 5, 8, 12, 16, 20, 26 };
     for (int mhz = 10; mhz <= 40; mhz *= 2) for (int i = 0; i < 7; i++) down(mhz, k_mcs[i], i % 2 ? 0x8c : 0, k_snr[i], 0.013 * i - 0.03, 0.17 * i, i % 3 == 0);
