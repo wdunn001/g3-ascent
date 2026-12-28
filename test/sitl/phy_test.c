@@ -15,6 +15,8 @@
 #include "fpvos_reply.h"
 #include "fpvos_wide.h"
 #include "open8030_mac.h"
+#include "chan.h"
+#include "fpvos_rx.h"
 #include "phy.h"
 
 #define PI 3.14159265358979323846
@@ -115,7 +117,41 @@ static int up(double hz, double snr, int from, uint32_t seed, int expect) {
     return 1;
 }
 
+/* 5 MHz: whole samples as the goggles have them before they know the air unit, through chan.c, into fpvos_rx.c */
+static void narrow(int mcs, double ppm, double loss, int want) {
+    static uint8_t block[2][SITL_BLOCK_MOST], slot[S2_FIQ_SLOT_BYTES];
+    static ar8030_cf x[15360][4];
+    static ar8030_ci16 y[15360];
+    enum { MS = 200 };
+    fpvos_rx_config cfg = { 0 };
+    fpvos_rx *rx = fpvos_rx_create(&cfg);
+    fpvos_rx_stats st;
+    chan_usual();
+    chan.ppm = ppm, chan.loss_db = loss;
+    for (int h = 0; h < 2; h++) for (int i = 0; i < SITL_BLOCK_MOST; i++) block[h][i] = (uint8_t)(rnd() >> 24);
+    sim_t next = 300 * SIM_US;
+    uint32_t frame = 0;
+    for (int ms = 0; ms < MS; ms++) {
+        const sim_t from = ms * SIM_MS;
+        for (; next < from + SIM_MS; next += 5633963 * 1000ll) {
+            const air_burst b = { .at = next, .khz = 5839000, .dbm = 13, .mhz = 5, .mcs = mcs, .block = { block[0], block[1] }, .frame = frame++ };
+            chan_down(&b);
+        }
+        chan_take(from, 15.36e6, 5839500e3, 15360, x);
+        const double up = 300.0 / pow(10.0, (13.0 - 70.0) / 20.0), hiss = chan_noise(15.36e6) * 0.7071;
+        for (int i = 0; i < 15360; i++) y[i] = (ar8030_ci16){ (int16_t)lround((x[i][0].re + hiss * chan_gauss()) * up), (int16_t)lround((x[i][0].im + hiss * chan_gauss()) * up) };
+        fpvos_rx_pack_slot(slot, (uint32_t)ms + 1u, (uint32_t)(ms + 1) << 20 | 5560u, 0, y);
+        (void)fpvos_rx_push_slot(rx, slot);
+    }
+    fpvos_rx_get_stats(rx, &st);
+    printf("5 MHz MCS %d, %.2f ppm, %.0f dB: slots %llu, bursts %llu, locked %llu, rhythm %d, cycle %.2f us\n", mcs, ppm, loss, (unsigned long long)st.slots_ok, (unsigned long long)st.bursts_detected,
+           (unsigned long long)st.bursts_locked, st.rhythm_locked, st.cycle_us);
+    if (want) assert(st.rhythm_locked && st.bursts_locked > MS / 6 - 6);
+    fpvos_rx_destroy(rx);
+}
+
 int main(void) {
+    narrow(0, 1.145, 70.0, 1);
     static const int k_mcs[] = { -1, 0, 3, 5, 6, 8, 10 };
     static const double k_snr[] = { 2, 5, 8, 12, 16, 20, 26 };
     for (int mhz = 10; mhz <= 40; mhz *= 2) for (int i = 0; i < 7; i++) down(mhz, k_mcs[i], i % 2 ? 0x8c : 0, k_snr[i], 0.013 * i - 0.03, 0.17 * i, i % 3 == 0);

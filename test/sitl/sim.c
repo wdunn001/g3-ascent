@@ -76,8 +76,10 @@ void *sim_spawn(sim_side side, const char *name, void *(*fn)(void *), void *arg)
         thread *t = &g_th[i];
         if (t->used) continue;
         if (!t->stack) {
-            t->stack = mmap(NULL, STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-            if (t->stack == MAP_FAILED) abort();
+            /* where firmware for a 32-bit chip can have a pointer to it, below what it takes for memory of the chip's */
+            void *const at = (void *)(0x10000000ul + (unsigned long)(t - g_th) * STACK);
+            t->stack = mmap(at, STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED_NOREPLACE, -1, 0);
+            if (t->stack != at) abort();
             (void)mprotect(t->stack, 4096, PROT_NONE);
         }
         void *stack = t->stack;
@@ -220,3 +222,17 @@ static uint32_t g_rand = 1u;
 void sim_seed(uint32_t seed) { g_rand = seed ? seed : 1u; }
 uint32_t sim_rand(void) { return g_rand ^= g_rand << 13, g_rand ^= g_rand >> 17, g_rand ^= g_rand << 5; }
 double sim_uniform(void) { return sim_rand() / 4294967296.0; }
+
+void sim_fresh(char *from, char *to) {
+    static struct { char *from, *kept; } g_kept[16];
+    const size_t n = (size_t)(to - from);
+    for (int i = 0; i < 16; i++) {
+        if (g_kept[i].from == from) { memcpy(from, g_kept[i].kept, n); return; }
+        if (g_kept[i].from) continue;
+        g_kept[i].from = from;
+        if (!(g_kept[i].kept = malloc(n + 1u))) abort();
+        memcpy(g_kept[i].kept, from, n);
+        return;
+    }
+    abort();
+}

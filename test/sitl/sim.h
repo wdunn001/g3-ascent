@@ -44,6 +44,15 @@ void  sim_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 extern void (*sim_on_line)(sim_side side, const char *line);
 void  sim_out(sim_side side, const char *text, int n);
 
+/* A side's memory as it was when the program began: kept at the first call (nothing of the side has run yet, but its constructors have), put back
+ * at the later ones. For the sections that build.sh gives each side. */
+void  sim_fresh(char *from, char *to);
+#define SIM_FRESH(side) do { \
+        extern char __start_##side##_data[], __stop_##side##_data[], __start_##side##_bss[], __stop_##side##_bss[]; \
+        sim_fresh(__start_##side##_data, __stop_##side##_data); \
+        sim_fresh(__start_##side##_bss, __stop_##side##_bss); \
+    } while (0)
+
 uint32_t sim_rand(void);
 void     sim_seed(uint32_t seed);
 double   sim_uniform(void);                         /* 0 .. 1 */

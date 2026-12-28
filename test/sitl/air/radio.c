@@ -331,6 +331,7 @@ static void *boot(void *unused) {
 }
 
 void air_radio_start(void) {
+    air_radio_off();
     static int mapped;
     if (!mapped) {
         void *a = mmap((void *)0xe000b000u, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);

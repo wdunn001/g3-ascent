@@ -27,12 +27,12 @@ done_cc() { for p in "${PIDS[@]}"; do wait "$p"; done; PIDS=(); }
 MOD=(-std=c11 -Iinclude -Igen -Itest/sitl)
 
 # ---- the loop itself ----
-for f in sim phy_dl phy_ul; do cc_to "$f.o" "test/sitl/$f.c" "${MOD[@]}" "${WARN[@]}"; done
+for f in sim phy_dl phy_ul chan posix; do cc_to "$f.o" "test/sitl/$f.c" "${MOD[@]}" "${WARN[@]}" -O3; done
 LIB=(ar8030_burst ar8030_rx_wide ar8030_dsp_rx ar8030_ldpc fpvos_reply open8030_mac ar8030_osd open8030_dev ar8030_tx)
 for f in "${LIB[@]}"; do cc_to "lib/$f.o" "service/$f.c" "${MOD[@]}"; done
 done_cc
 L=("${LIB[@]/#/$OUT/o/lib/}"); L=("${L[@]/%/.o}")
-"$CC" "${BASE[@]}" -no-pie "${MOD[@]}" "${WARN[@]}" test/sitl/phy_test.c "$OUT"/o/phy_dl.o "$OUT"/o/phy_ul.o "${L[@]}" -lm -o "$OUT/phy_test"
+"$CC" "${BASE[@]}" -no-pie "${MOD[@]}" "${WARN[@]}" test/sitl/phy_test.c service/fpvos_rx.c service/ar8030_stream.c "$OUT"/o/{phy_dl,phy_ul,chan,sim}.o "${L[@]}" -lm -o "$OUT/phy_test"
 
 # ---- the air unit's radio: Open8030, all of it but its drivers for the bus and the flash ----
 O8=$SRC/Open8030
@@ -63,3 +63,31 @@ side air_radio "air_radio_start air_radio_off air_radio_send air_radio_hear air_
 
 CORE=("$OUT"/o/sim.o "$OUT"/o/phy_dl.o "$OUT"/o/phy_ul.o)
 "$CC" "${BASE[@]}" -no-pie "${MOD[@]}" "${WARN[@]}" test/sitl/radio_test.c "${CORE[@]}" "$OUT/o/air_radio.o" "${L[@]}" -lm -o "$OUT/radio_test"
+
+# ---- the goggles' radio: the bridge's firmware, with its two copy loops in ARM code written in C ----
+perl -0pe 's/__asm__ volatile\(\s*"1:.*?\);/BODY/s; s/BODY/for (; dst < end; dst += 4u, src += 8u) REG32(dst) = REG32(src);/; s/__asm__ volatile\(\s*"1:.*?\);/for (; src_addr < end; src_addr += 4u, dst_addr += 4u) REG32(dst_addr) = REG32(src_addr);/s;
+    s/"\.\.\/\.\.\/(include|gen)\//"/g; s/\bint main\(void\)/int gog_bridge_main(void)/' dsp/m7/ap_fpvos.c > "$OUT/o/ap_fpvos.c"
+GOG=(-Itest/sitl/gog/shim "${MOD[@]}" -Wno-int-to-pointer-cast -Wno-pointer-to-int-cast)
+cc_to gog/ap_fpvos.o "$OUT/o/ap_fpvos.c" "${GOG[@]}"
+for f in radio usb host; do cc_to "gog/$f.o" "test/sitl/gog/$f.c" "${GOG[@]}" "${WARN[@]}" -I"$TG/device/sdk" -O3; done
+cc_to gog/dsp.o test/sitl/gog/dsp.c "${GOG[@]}" "${WARN[@]}" -O3
+# ---- the goggles' Linux: fpvos_view's receiver ----
+HOST=(fpvos_join fpvos_rx s2_loader fpvos_session fpvos_view fpvos_osd_link fpvos_tx_cal fpvos_cmd_txcal ar8030_stream)
+for f in "${HOST[@]}"; do
+    # (gog/host.c has the two that go to the boot loader of the real thing)
+    cc_to "host/$f.o" "service/$f.c" "${GOG[@]}" -I"$TG/device/sdk" -D__ANDROID__=1 $([ $f = s2_loader ] && echo -Ds2_radio_load_volatile=real_load -Ds2_radio_stock=real_stock)
+done
+done_cc
+side gog_bridge gog_bridge_main "$OUT/o/gog/ap_fpvos.o"
+# What posix.c has in place of libc's
+SH=(open close fopen fclose access stat unlink remove mkdir rename readlink opendir ioctl poll printf puts putchar perror clock_gettime time gettimeofday
+    usleep sleep nanosleep clock_nanosleep pthread_create pthread_join pthread_detach pthread_self pthread_setname_np pthread_setschedparam pthread_sigmask
+    pthread_mutex_init pthread_mutex_destroy pthread_mutex_lock pthread_mutex_trylock pthread_mutex_unlock pthread_cond_init pthread_cond_destroy
+    pthread_cond_signal pthread_cond_broadcast pthread_cond_wait pthread_cond_timedwait sched_setscheduler setpriority sched_setaffinity
+    getenv exit fork system waitpid signal sigaction)
+SHR="kill=sh_kill_ _exit=sh__exit"; for f in "${SH[@]}"; do SHR+=" $f=sh_$f"; done
+HO=("${HOST[@]/#/$OUT/o/host/}"); HO=("${HO[@]/%/.o}")
+SIDE_RENAME="$SHR stdout=sh_goggle_out stderr=sh_goggle_err main=fpvos_view_main g_stop=gog_g_stop" side gog_host "fpvos_view_main fpvos_radio_claim gog_g_stop" "${HO[@]}" "${L[@]}"
+
+ALL=("${CORE[@]}" "$OUT"/o/chan.o "$OUT"/o/posix.o "$OUT"/o/gog/{radio,usb,host,dsp}.o "$OUT"/o/{gog_bridge,gog_host,air_radio}.o)
+"$CC" "${BASE[@]}" -no-pie "${MOD[@]}" "${WARN[@]}" test/sitl/loop_test.c "${ALL[@]}" "${L[@]}" -lm -o "$OUT/loop_test"
