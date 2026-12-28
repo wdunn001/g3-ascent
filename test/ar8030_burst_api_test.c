@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include "ar8030_burst.h"
+#include "ar8030_phy.h"
 #include "ar8030_rx_wide.h"
 #include "fpvos_bins_sched.h"
 
@@ -32,6 +33,36 @@ static ar8030_ldpc_rate code_of_rate(int rate_1based) {
     if (rate_1based == 7) return AR8030_LDPC_R23;
     if (rate_1based == 2 || rate_1based == 4) return AR8030_LDPC_R34;
     return AR8030_LDPC_R12;
+}
+
+static int hopeless_of_r(int r) { return r == 6 ? 330 : r >= 4 ? 500 : r % 2 ? 260 : 440; }
+
+/* All-zero soft sums to LLR 0 and often a valid codeword; pick soft that fails both syndromes above hopeless. */
+static void soft_hopeless(const ar8030_burst_tables *t, ar8030_burst_state *st) {
+    const int r = st->num[FPVOS_BURST_RATE] - 1;
+    const int hopeless = hopeless_of_r(r);
+    const ar8030_ldpc_rate code = code_of_rate(st->num[FPVOS_BURST_RATE]);
+    for (unsigned seed = 1u; seed < 20000u; seed++) {
+        for (int plane = 0; plane < 6; plane++)
+            for (int s = 0; s < FPVOS_BURST_HALF; s++)
+                for (int i = 0; i < t->tones; i++)
+                    st->soft[plane][s][i] =
+                        (int16_t)(((seed + (unsigned)(plane * 97 + s * 31 + i * 7)) * 2654435761u >> 16) % 4001u - 2000);
+        int16_t llr[2][AR8030_LDPC_N];
+        uint8_t word[2][AR8030_LDPC_N];
+        const int pairs = (int)fpvos_burst_pairs((uint32_t)r + 1u, (uint32_t)t->m);
+        int ok = pairs > 0;
+        for (int p = 0; p < pairs && ok; p++) {
+            ar8030_burst_llr(t, st, p, llr);
+            for (int v = 0; v < 2; v++) {
+                for (int i = 0; i < AR8030_LDPC_N; i++) word[v][i] = (uint8_t)(llr[v][i] < 0);
+                const int fails = ar8030_ldpc_syndrome_at(code, word[v], NULL, NULL);
+                if (fails <= hopeless) ok = 0;
+            }
+        }
+        if (ok) return;
+    }
+    CHECK(0);
 }
 
 static void test_tables_make_boundaries(void) {
@@ -167,7 +198,7 @@ static void test_decode_hopeless_and_rate_zero(void) {
 
     memset(&st, 0, sizeof st);
     st.num[FPVOS_BURST_RATE] = 2; /* MCS 8 */
-    memset(st.soft, 0, sizeof st.soft);
+    soft_hopeless(&t, &st);
 
     const int pairs = (int)fpvos_burst_pairs(2u, 4u);
     memset(head, 0xaa, sizeof head);
