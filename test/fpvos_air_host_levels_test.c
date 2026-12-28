@@ -21,12 +21,6 @@ static const struct { int mw, dbm, tier; } k_ref_level[] = {
 };
 #define REF_LEVELS ((int)(sizeof k_ref_level / sizeof k_ref_level[0]))
 
-static int ref_row_mw(int mw_setting) {
-    for (int i = 0; i < REF_LEVELS; i++)
-        if (mw_setting == k_ref_level[i].mw || (i > 0 && mw_setting == k_ref_level[i].mw + 1)) return i;
-    return -1;
-}
-
 static int ref_offer_cap_mw(const char *model) {
     int gt = strstr(model, "GT Pro") != NULL;
     int can = gt ? 34
