@@ -186,25 +186,77 @@ static void test_marks_20m(void) {
     }
 }
 
-/* 10 MHz pilots are 5 MHz pilot tones times two; wide signs use LFSR start 96 vs 144 at 5 MHz (docs/architecture.md). */
+static void sym_pilot_rule(int s, int *phi, int *parity, int *want9) {
+    const int j = s + 2, p = j / 2, even = j % 2 == 0;
+    *phi = even ? 1903 + 1364 * p / 3 : 1903 + 1364 * (p - 1) / 3 - (p % 3 == 1);
+    *parity = even ? p % 3 != 2 : p % 3 == 2;
+    *want9 = (8 + 3 * p) % 9;
+}
+
+/* LFSR sign index for the pilot on tone t (5 MHz grid, start 144 per ar8030_gen_pilots_5m / architecture.md). */
+static int pilot_lfsr_idx_5m(int s, int t_pilot) {
+    int phi, parity, want9;
+    sym_pilot_rule(s, &phi, &parity, &want9);
+    int m = 0;
+    for (int t = -216; t <= 216; t++) {
+        if (t == 0) continue;
+        if (((t % 9) + 9) % 9 != want9) continue;
+        if ((t & 1) == parity && t == t_pilot) return (phi + 144 + m) % PERIOD;
+        m++;
+    }
+    return -1;
+}
+
+/* Same tone offset at 10 MHz (twice the tones, same subcarrier numbering); sign start 96. */
+static int pilot_lfsr_idx_10m(int s, int t_pilot) {
+    const ar8030_width *wd = ar8030_width_of(10);
+    int phi, parity, want9;
+    sym_pilot_rule(s, &phi, &parity, &want9);
+    int m = 0;
+    for (int t = 1 - wd->mid; t < wd->mid; t++) {
+        if (t == 0) continue;
+        if ((t + 864) % 9 != want9) continue;
+        if ((t + 864) % 2 == parity && t == t_pilot) return (phi + 96 + m) % PERIOD;
+        m++;
+    }
+    return -1;
+}
+
+/* 10 MHz doubles tone count with the same offset-from-DC index; pilot signs advance from 96 not 144 (architecture.md). */
 static void test_pilot_sign_phase_vs_5m(void) {
+    static uint8_t lfsr[PERIOD];
     static uint16_t wide_p[SYM * P], gen_p[SYM * P];
     static int8_t wide_s[SYM * P], gen_s[SYM * P];
-    static uint16_t gen_d[SYM * D];
     const ar8030_width *w = ar8030_width_of(10);
-    ar8030_gen_pilots_5m(gen_p, gen_s, gen_d);
+    lfsr[0] = 0;
+    lfsr[1] = 1;
+    lfsr[2] = 0;
+    lfsr[3] = 1;
+    lfsr[4] = 1;
+    lfsr[5] = 0;
+    lfsr[6] = 1;
+    lfsr[7] = 1;
+    lfsr[8] = 1;
+    lfsr[9] = 1;
+    lfsr[10] = 0;
+    for (int i = 11; i < PERIOD; i++) lfsr[i] = (uint8_t)(lfsr[i - 2] ^ lfsr[i - 3] ^ lfsr[i - 10] ^ lfsr[i - 11]);
+    ar8030_gen_pilots_5m(gen_p, gen_s, NULL);
     ar8030_tones_wide(10, wide_p, wide_s, NULL, NULL, NULL);
     for (int s = 0; s < SYM; s++) {
         for (int k = 0; k < AR8030_WIDE_PILOTS; k++) {
-            const int want = ar8030_tone_5m((int)gen_p[s * AR8030_WIDE_PILOTS + k]) * 2;
+            const int t5 = ar8030_tone_5m((int)gen_p[s * AR8030_WIDE_PILOTS + k]);
+            const int i5 = pilot_lfsr_idx_5m(s, t5);
+            const int i10 = pilot_lfsr_idx_10m(s, t5);
+            assert(i5 >= 0 && i10 >= 0);
+            assert(gen_s[s * AR8030_WIDE_PILOTS + k] == (lfsr[i5] ? 1 : -1));
             int hits = 0;
             for (int j = 0; j < w->pilots; j++) {
                 const int t_wide = (int)wide_p[s * w->pilots + j] - w->mid;
-                if (t_wide != want) continue;
+                if (t_wide != t5) continue;
                 hits++;
-                assert(wide_s[s * w->pilots + j] == gen_s[s * AR8030_WIDE_PILOTS + k]);
+                assert(wide_s[s * w->pilots + j] == (lfsr[i10] ? 1 : -1));
             }
-            assert(hits >= 1);
+            assert(hits == 1);
         }
     }
 }
