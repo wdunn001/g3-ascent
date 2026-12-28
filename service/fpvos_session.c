@@ -88,6 +88,10 @@ static int boot_id(char *out, size_t cap) {
 
 int fpvos_radio_load(const s2_load_plan *plan, const volatile int *stop) {
     char path[320], id[64];
+    if (!fpvos_radio_claimed()) {
+        fprintf(stderr, "fpvos_view: radio load without %s\n", TG_FPVOS_LOCK_FILE);
+        return -1;
+    }
     if (fpvos_run_file(path, sizeof path, TG_FPVOS_RADIO_FILE) != 0 || boot_id(id, sizeof id) != 0 ||
         tg_status_store(path, id) != 0) {
         fprintf(stderr, "fpvos_view: cannot note that the radio is taken: %s\n", strerror(errno));

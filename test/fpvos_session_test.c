@@ -14,6 +14,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include "fpvos_session.h"
 #include "fpvos_view_internal.h"
@@ -217,6 +218,9 @@ static void setting(void) {
 static void radio(void) {
     char f[200];
     assert(mkdtemp(g_root));
+    assert(fpvos_radio_load(NULL, &g_stop) != 0); /* view.lock must be held first */
+    path_of(f, sizeof f, "fpvos/" TG_FPVOS_RADIO_FILE);
+    assert(access(f, F_OK) != 0);
     assert(!claim());
     assert(!claim()); /* free again when its process is gone */
 
