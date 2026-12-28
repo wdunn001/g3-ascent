@@ -150,7 +150,10 @@ static void test_text_encoding(void) {
     }
     assert(fpvos_air_text(FPVOS_AIR_SAY_FULL, 25, t, sizeof t) && !strcmp(t, "Air unit: full power, 25 mW"));
     assert(fpvos_air_text(FPVOS_AIR_SAY_FULL, 200, t, sizeof t) && !strcmp(t, "Air unit: full power, 200 mW"));
-    assert(fpvos_air_text(0, 0, t, 0));
+    assert(!fpvos_air_text(FPVOS_AIR_SAY_NONE, 0, t, 0));
+    strcpy(t, "sentinel");
+    assert(fpvos_air_text(FPVOS_AIR_SAY_FULL, 200, t, 0));
+    assert(!strcmp(t, "sentinel"));
 }
 
 static void test_due_timing(void) {
