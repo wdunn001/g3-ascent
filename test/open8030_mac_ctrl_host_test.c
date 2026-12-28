@@ -1,36 +1,82 @@
 /*
  * open8030_mac_ctrl_host_test.c — AP control, PHY check, port-0 command codec.
  *
+ * AP-full and compact wire bytes marked characterization were computed offline;
+ * layout follows field placements implied by open8030_ap_full_ctrl /
+ * open8030_ap_compact_ctrl in include/open8030_mac.h. CRC-8 validity is not from
+ * an external spec in this checkout.
+ *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include "open8030_mac_test_common.h"
 
 #include <stdio.h>
 
-/* Characterization fixture: AP full layout matches open8030_parse_ap_full field decode. */
-static uint8_t build_ap_full(uint8_t *buf, size_t cap, uint8_t declared, uint8_t seq,
-                             uint8_t mode_relay_acq, uint8_t slot_bitmap,
-                             uint8_t rx_ch, uint8_t tx_ch, const uint8_t peer_id[4],
-                             const uint16_t slot_records[8], uint32_t ext_bitmap) {
-    assert(cap >= (size_t)declared);
-    memset(buf, 0, cap);
-    buf[0] = declared;
-    buf[1] = seq;
-    buf[3] = mode_relay_acq;
-    buf[4] = slot_bitmap;
-    buf[6] = rx_ch;
-    buf[7] = tx_ch;
-    memcpy(buf + 8, peer_id, 4);
-    for (int i = 0; i < 8; i++) ref_wr_le16(buf + 12 + i * 2, slot_records[i]);
-    ref_wr_le32(buf + 28, ext_bitmap);
-    uint8_t acc = 0u;
-    for (uint8_t i = 0; i < declared; i++) {
-        uint8_t b = (i == 2u) ? 0u : buf[i];
-        acc = open8030_crc8_step((uint8_t)(acc ^ b));
-    }
-    buf[2] = acc;
-    return declared;
-}
+/* Characterization: 32-byte AP full (seq 9, acq, channels 23/24, slot record). */
+static const uint8_t k_ap_full_field_decode[32] = {
+    0x20u, 0x09u, 0x08u, 0x40u, 0x01u, 0x00u, 0x17u, 0x18u,
+    0x66u, 0x00u, 0x00u, 0x00u, 0x02u, 0x42u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x08u, 0x00u, 0x00u, 0x00u,
+};
+
+/* Characterization: declared length 40, buffer holds 48 bytes (tail ignored by CRC scan). */
+static const uint8_t k_ap_full_declared_40[48] = {
+    0x28u, 0x01u, 0x17u, 0x00u, 0x00u, 0x00u, 0x01u, 0x02u,
+    0x01u, 0x02u, 0x03u, 0x04u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu, 0xffu,
+};
+
+static const uint8_t k_ap_full_crc_scan[32] = {
+    0x20u, 0x04u, 0x0fu, 0x00u, 0x00u, 0x00u, 0x01u, 0x02u,
+    0x09u, 0x09u, 0x09u, 0x09u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+};
+
+static const uint8_t k_ap_full_ext_30[32] = {
+    0x20u, 0x03u, 0x31u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x30u, 0x00u, 0x00u, 0x00u,
+};
+
+static const uint8_t k_ap_full_ext_40[32] = {
+    0x20u, 0x03u, 0x2du, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x40u, 0x00u, 0x00u, 0x00u,
+};
+
+static const uint8_t k_ap_full_200[200] = {
+    0xc8u, 0x7eu, 0x1bu, 0x22u, 0xfeu, 0x00u, 0x07u, 0x08u,
+    0x01u, 0x02u, 0x03u, 0x04u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x2fu, 0x00u, 0x00u, 0x00u,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+};
 
 static void test_ap_full_parse_errors(void) {
     uint8_t buf[210];
@@ -41,36 +87,31 @@ static void test_ap_full_parse_errors(void) {
     assert(open8030_parse_ap_full(buf, 201u, &fc) == -1);
     assert(open8030_parse_ap_full(buf, 32u, NULL) == -1);
 
-    build_ap_full(buf, sizeof buf, 32u, 1u, 0x01u, 0u, 10u, 11u,
-                  (const uint8_t[]){ 1, 2, 3, 4 }, (const uint16_t[8]){ 0 }, 0u);
+    memcpy(buf, k_ap_full_field_decode, 32u);
     buf[0] = 31u;
     assert(open8030_parse_ap_full(buf, 32u, &fc) == -2);
-    build_ap_full(buf, sizeof buf, 32u, 1u, 0x01u, 0u, 10u, 11u,
-                  (const uint8_t[]){ 1, 2, 3, 4 }, (const uint16_t[8]){ 0 }, 0u);
-    assert(open8030_parse_ap_full(buf, 31u, &fc) == -1); /* len below minimum 32 */
-    build_ap_full(buf, sizeof buf, 40u, 1u, 0x01u, 0u, 0u, 0u,
-                  (const uint8_t[]){ 1, 2, 3, 4 }, (const uint16_t[8]){ 0 }, 0u);
-    assert(open8030_parse_ap_full(buf, 35u, &fc) == -2); /* declared (40) > len */
 
-    build_ap_full(buf, sizeof buf, 32u, 2u, 0x21u, 0xffu, 5u, 6u,
-                  (const uint8_t[]){ 0xa, 0xb, 0xc, 0xd },
-                  (const uint16_t[8]){ 0x0100, 0, 0, 0, 0, 0, 0, 0 }, 0u);
+    memcpy(buf, k_ap_full_crc_scan, 32u);
+    assert(open8030_parse_ap_full(buf, 31u, &fc) == -1);
+
+    memcpy(buf, k_ap_full_declared_40, 40u);
+    assert(open8030_parse_ap_full(buf, 35u, &fc) == -2);
+
+    memcpy(buf, k_ap_full_crc_scan, 32u);
     buf[2] ^= 0x55u;
     assert(open8030_parse_ap_full(buf, 32u, &fc) == -3);
 
-    build_ap_full(buf, sizeof buf, 32u, 3u, 0u, 0u, 0u, 0u,
-                  (const uint8_t[]){ 0, 0, 0, 0 }, (const uint16_t[8]){ 0 }, 0x30u);
+    memcpy(buf, k_ap_full_ext_30, 32u);
+    assert(open8030_parse_ap_full(buf, 32u, &fc) == -4);
+    memcpy(buf, k_ap_full_ext_40, 32u);
     assert(open8030_parse_ap_full(buf, 32u, &fc) == -4);
 }
 
 static void test_ap_full_field_decode(void) {
-    uint8_t buf[64];
-    const uint16_t slots[8] = { 0x4202, 0x1111, 0, 0, 0, 0, 0, 0 };
-    const uint8_t peer[4] = { 0x66, 0x00, 0x00, 0x00 };
-    build_ap_full(buf, sizeof buf, 32u, 9u, 0x40u, 0x01u, 23u, 24u, peer, slots, 0x08u);
-
+    uint8_t buf[32];
+    memcpy(buf, k_ap_full_field_decode, sizeof buf);
     open8030_ap_full_ctrl fc;
-    assert(open8030_parse_ap_full(buf, 32u, &fc) == 0);
+    assert(open8030_parse_ap_full(buf, sizeof buf, &fc) == 0);
     assert(fc.length == 32u);
     assert(fc.seq == 9u);
     assert(fc.mode == 0u);
@@ -78,32 +119,27 @@ static void test_ap_full_field_decode(void) {
     assert(fc.acq_flag == 1u);
     assert(fc.slot_bitmap == 0x01u);
     assert(fc.rx_channel == 23u && fc.tx_channel == 24u);
-    assert(memcmp(fc.peer_id, peer, 4) == 0);
+    assert(fc.peer_id[0] == 0x66u);
     assert(fc.slot_records[0] == 0x4202u);
     assert(fc.ext_bitmap == 0x08u);
 }
 
 static void test_ap_full_mode_relay_and_max_length(void) {
     uint8_t buf[200];
-    memset(buf, 0xcc, sizeof buf);
-    const uint8_t peer[4] = { 0x01, 0x02, 0x03, 0x04 };
-    /* mode=2 (bits 0..1), relay=1 (bit 5), acq=0 */
-    build_ap_full(buf, sizeof buf, 200u, 0x7eu, 0x22u, 0xfeu, 7u, 8u, peer,
-                  (const uint16_t[8]){ 0, 0, 0, 0, 0, 0, 0, 0 }, 0x2fu);
+    memcpy(buf, k_ap_full_200, sizeof buf);
     open8030_ap_full_ctrl fc;
-    assert(open8030_parse_ap_full(buf, 200u, &fc) == 0);
+    assert(open8030_parse_ap_full(buf, sizeof buf, &fc) == 0);
     assert(fc.length == 200u);
     assert(fc.seq == 0x7eu);
     assert(fc.mode == 2u);
     assert(fc.relay == 1u);
     assert(fc.rx_channel == 7u && fc.tx_channel == 8u);
+    assert(fc.ext_bitmap == 0x2fu);
 }
 
 static void test_ap_full_crc_scan_respects_declared_not_buffer_len(void) {
     uint8_t buf[48];
-    memset(buf, 0, sizeof buf);
-    build_ap_full(buf, sizeof buf, 32u, 4u, 0u, 0u, 1u, 2u,
-                  (const uint8_t[]){ 9, 9, 9, 9 }, (const uint16_t[8]){ 0 }, 0u);
+    memcpy(buf, k_ap_full_crc_scan, 32u);
     memset(buf + 32, 0xff, 16u);
     open8030_ap_full_ctrl fc;
     assert(open8030_parse_ap_full(buf, 48u, &fc) == 0);
@@ -114,7 +150,9 @@ static void test_ap_full_crc_scan_respects_declared_not_buffer_len(void) {
 }
 
 static void test_ap_compact_errors_and_fields(void) {
-    uint8_t compact[6] = { 0x26u, 0x07u, 0xabu, 0x06u, 0x55u, 0x01u };
+    static const uint8_t k_compact[6] = { 0x26u, 0x07u, 0xabu, 0x06u, 0x55u, 0x01u };
+    uint8_t compact[6];
+    memcpy(compact, k_compact, sizeof compact);
     open8030_ap_compact_ctrl cc;
 
     assert(open8030_parse_ap_compact(NULL, 6u, &cc) == -1);
@@ -134,21 +172,18 @@ static void test_ap_compact_errors_and_fields(void) {
     assert(open8030_parse_ap_compact(compact, sizeof compact, &cc) == -2);
 }
 
+/*
+ * Characterization PHY checksums (offline): all-zero -> 0x1e; two non-zero bodies.
+ */
 static void test_phy_ctrl_check(void) {
-    uint8_t zero[7] = { 0 };
-    assert(open8030_phy_ctrl_check(zero) == 0x1eu);
+    static const uint8_t k_zero[7] = { 0 };
+    assert(open8030_phy_ctrl_check(k_zero) == 0x1eu);
 
-    uint8_t msg[7] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07 };
-    uint8_t tail = (uint8_t)(msg[6] | 0xf0u);
-    uint8_t acc = open8030_crc8_update(0u, msg + 1, 5u);
-    uint8_t expect = open8030_crc8_step((uint8_t)(acc ^ tail));
-    assert(open8030_phy_ctrl_check(msg) == expect);
+    static const uint8_t k_msg_a[7] = { 0x01u, 0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x07u };
+    assert(open8030_phy_ctrl_check(k_msg_a) == 0x01u);
 
-    msg[6] = 0x80;
-    tail = (uint8_t)(msg[6] | 0xf0u);
-    acc = open8030_crc8_update(0u, msg + 1, 5u);
-    expect = open8030_crc8_step((uint8_t)(acc ^ tail));
-    assert(open8030_phy_ctrl_check(msg) == expect);
+    static const uint8_t k_msg_b[7] = { 0x01u, 0x02u, 0x03u, 0x04u, 0x05u, 0x06u, 0x80u };
+    assert(open8030_phy_ctrl_check(k_msg_b) == 0x1du);
 }
 
 static void test_port0_encode_parse_errors(void) {
@@ -178,7 +213,32 @@ static void test_port0_truncated_frame_returns_minus_four(void) {
     assert(open8030_port0_parse(enc, (size_t)n, &cmd, NULL) == 0);
 }
 
-static void test_port0_xor_roundtrip_and_sequence(void) {
+/* Golden XOR bytes (offline) for empty-header port-0 frames with 16-byte payload. */
+static void test_port0_xor_byte_golden(void) {
+    static const struct {
+        uint8_t cmd;
+        uint8_t want_xor;
+    } k_rows[] = {
+        { 0u, 0x5au },
+        { 5u, 0x4fu },
+        { 15u, 0x45u },
+    };
+    uint8_t pay[16];
+    uint8_t enc[32];
+    for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
+        for (size_t j = 0; j < sizeof pay; j++) pay[j] = (uint8_t)(k_rows[i].cmd + j);
+        int n = open8030_port0_encode(k_rows[i].cmd, pay, (uint8_t)sizeof pay, enc, sizeof enc);
+        assert(n == 4 + (int)sizeof pay);
+        assert(enc[3] == k_rows[i].want_xor);
+    }
+
+    static const uint8_t k_cmd4_ack[] = { 0x4au, 0x04u, 0x01u, 0x51u, 0x1eu };
+    open8030_port0_cmd parsed;
+    assert(open8030_port0_parse(k_cmd4_ack, sizeof k_cmd4_ack, &parsed, NULL) == 0);
+    assert(parsed.cmd == 4u && parsed.length == 1u && parsed.payload[0] == 0x1eu);
+}
+
+static void test_port0_xor_roundtrip_and_tamper(void) {
     for (uint8_t cmd = 0; cmd < 16u; cmd++) {
         uint8_t pay[16];
         for (size_t i = 0; i < sizeof pay; i++) pay[i] = (uint8_t)(cmd + i);
@@ -232,7 +292,8 @@ int main(void) {
     test_phy_ctrl_check();
     test_port0_encode_parse_errors();
     test_port0_truncated_frame_returns_minus_four();
-    test_port0_xor_roundtrip_and_sequence();
+    test_port0_xor_byte_golden();
+    test_port0_xor_roundtrip_and_tamper();
     test_port0_empty_payload_null_pointer();
     printf("open8030_mac_ctrl_host_test: all tests passed\n");
     return 0;

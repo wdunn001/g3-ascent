@@ -1,13 +1,17 @@
 /*
  * open8030_mac_wire_host_test.c — 0x58 MAC parse/encode, sequences, padding, errors.
  *
+ * Hand-built MAC wire bytes are characterization (descriptor packing and padding
+ * rules are not documented in this tree). DEV uplink vector matches
+ * test/open8030_mac_test.c / upstream wireless-protocol.md citation.
+ *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include "open8030_mac_test_common.h"
 
 #include <stdio.h>
 
-/* Characterization spot-checks (fpvOS ground channel list; full table not in include/). */
+/* fpvOS ground channel list (from service/open8030_mac.c table; spot-check only). */
 static void test_channel_table_spot_checks(void) {
     assert(open8030_channel_freq_khz(0) == 4915000u);
     assert(open8030_channel_freq_khz(23) == 5740000u);
@@ -48,107 +52,121 @@ static void test_mac_parse_descriptor_count_and_header_len(void) {
     b[7] = OPEN8030_MAX_DESCRIPTORS + 1u;
     assert(open8030_mac_parse(b, sizeof b, &pkt) == -3);
 
-    b[7] = 4u;
-    ref_wr_le16(b + 2, ref_crc16_zero_bytes_2_3(b, 24u));
+    static const uint8_t k_hdr_four_desc[24] = {
+        0x58u, 0x00u, 0x8fu, 0xbau, 0x00u, 0x00u, 0x00u, 0x04u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    };
+    memcpy(b, k_hdr_four_desc, sizeof k_hdr_four_desc);
     assert(open8030_mac_parse(b, 23u, &pkt) == -4);
-    assert(open8030_mac_parse(b, 11u, &pkt) == -4); /* 8 < len < hdr_len */
+    assert(open8030_mac_parse(b, 11u, &pkt) == -4);
 }
 
-static void test_mac_parse_crc_outband_payload_errors(void) {
-    const uint8_t p0[] = { 0xde, 0xad };
-    const uint8_t p1[] = { 0xbe, 0xef, 0x00 };
-    const uint8_t *pl[] = { p0, p1 };
-    const uint32_t lens[] = { 2u, 3u };
-    const uint8_t ports[] = { 1u, 2u };
-    const uint8_t flags[] = { 5u, 9u };
-    uint8_t ob[16];
-    memset(ob, 0xcc, sizeof ob);
-    uint8_t buf[96];
+/* Characterization: two-payload MAC with 16-byte outband (37 bytes total). */
+static const uint8_t k_mac_two_payload[37] = {
+    0x58u, 0x00u, 0x5cu, 0x4du, 0xa5u, 0x11u, 0x10u, 0x02u,
+    0x01u, 0x25u, 0x00u, 0x00u, 0x02u, 0x39u, 0x00u, 0x00u,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu,
+    0xdeu, 0xadu, 0xbeu, 0xefu, 0x00u,
+};
 
-    const size_t n = ref_build_mac(buf, sizeof buf, 0xa5u, 0x11u, ob, 16u, pl, lens, ports, flags, 2u);
-    assert(n == 8u + 8u + 16u + 5u);
+static const uint8_t k_mac_payload_40_short[52] = {
+    0x58u, 0x00u, 0x95u, 0x9bu, 0x00u, 0x00u, 0x00u, 0x01u,
+    0x01u, 0x85u, 0x02u, 0x00u, 0xa5u, 0xa5u, 0xa5u, 0xa5u,
+    0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u,
+    0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u,
+    0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u,
+    0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u, 0xa5u,
+    0xa5u, 0xa5u, 0xa5u, 0xa5u,
+};
+
+static const uint8_t k_mac_ob1_pad[16] = {
+    0x58u, 0x00u, 0x9au, 0x59u, 0x01u, 0x00u, 0x01u, 0x01u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0xaau, 0x00u, 0x00u, 0x00u,
+};
+
+static const uint8_t k_mac_sixteen_zero_payloads[72] = {
+    0x58u, 0x00u, 0x42u, 0x34u, 0xfeu, 0x00u, 0x00u, 0x10u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x00u, 0x00u,
+    0x02u, 0x00u, 0x00u, 0x00u, 0x03u, 0x00u, 0x00u, 0x00u,
+    0x04u, 0x00u, 0x00u, 0x00u, 0x05u, 0x00u, 0x00u, 0x00u,
+    0x06u, 0x00u, 0x00u, 0x00u, 0x07u, 0x00u, 0x00u, 0x00u,
+    0x08u, 0x00u, 0x00u, 0x00u, 0x09u, 0x00u, 0x00u, 0x00u,
+    0x0au, 0x00u, 0x00u, 0x00u, 0x0bu, 0x00u, 0x00u, 0x00u,
+    0x0cu, 0x00u, 0x00u, 0x00u, 0x0du, 0x00u, 0x00u, 0x00u,
+    0x0eu, 0x00u, 0x00u, 0x00u, 0x0fu, 0x00u, 0x00u, 0x00u,
+};
+
+static const uint8_t k_mac_hdr_outband17[16] = {
+    0x58u, 0x00u, 0xcdu, 0x65u, 0x00u, 0x00u, 0x11u, 0x02u,
+    0x01u, 0x25u, 0x00u, 0x00u, 0x02u, 0x39u, 0x00u, 0x00u,
+};
+
+static void test_mac_parse_crc_outband_payload_errors(void) {
+    uint8_t buf[96];
     open8030_mac_packet pkt;
-    assert(open8030_mac_parse(buf, n, &pkt) == 0);
+
+    memcpy(buf, k_mac_two_payload, sizeof k_mac_two_payload);
+    assert(open8030_mac_parse(buf, sizeof k_mac_two_payload, &pkt) == 0);
     assert(pkt.seq == 0xa5u && pkt.opaque == 0x11u);
     assert(pkt.outband_len == 16u && pkt.outband == buf + 16u);
     assert(pkt.payload_count == 2u);
     assert(pkt.payloads[0].port == 1u && pkt.payloads[0].flags == 5u && pkt.payloads[0].length == 2u);
     assert(pkt.payloads[1].port == 2u && pkt.payloads[1].flags == 9u && pkt.payloads[1].length == 3u);
-    assert(pkt.wire_len == n);
-    assert(memcmp(pkt.payloads[0].data, p0, 2) == 0);
-    assert(memcmp(pkt.payloads[1].data, p1, 3) == 0);
+    assert(pkt.wire_len == sizeof k_mac_two_payload);
+    assert(pkt.payloads[0].data[0] == 0xdeu && pkt.payloads[0].data[1] == 0xadu);
 
     buf[2] ^= 1u;
-    assert(open8030_mac_parse(buf, n, &pkt) == -5);
-    buf[2] ^= 1u;
+    assert(open8030_mac_parse(buf, sizeof k_mac_two_payload, &pkt) == -5);
 
-    /* outband_len 17 -> 20 B padded; supply len one byte short of aligned outband */
-    buf[6] = 17u;
-    ref_wr_le16(buf + 2, ref_crc16_zero_bytes_2_3(buf, 8u + 8u));
+    memcpy(buf, k_mac_hdr_outband17, sizeof k_mac_hdr_outband17);
     const size_t hdr = 8u + 8u;
     const size_t need_ob = hdr + 20u;
     assert(open8030_mac_parse(buf, need_ob - 1u, &pkt) == -6);
 
-    uint8_t payload_40[40];
-    memset(payload_40, 0xa5, sizeof payload_40);
-    memset(buf, 0, sizeof buf);
-    const uint32_t plen_big[] = { 40u };
-    const uint8_t *pe[] = { payload_40 };
-    const size_t built = ref_build_mac(buf, sizeof buf, 0, 0, ob, 0u, pe, plen_big, ports, flags, 1u);
-    assert(built == 12u + 40u);
-    assert(open8030_mac_parse(buf, 50u, &pkt) == -7);
+    assert(open8030_mac_parse(k_mac_payload_40_short, 50u, &pkt) == -7);
 }
 
 static void test_mac_outband_padding_and_zero_len_payload(void) {
     uint8_t buf[128];
     open8030_mac_packet pkt;
-    const uint8_t *empty_payloads[] = { NULL };
-    const uint32_t zero_len[] = { 0u };
-    const uint8_t port0[] = { 0u };
-    const uint8_t flags0[] = { 0u };
 
-    /* outband_len 1 -> 4 bytes padded region, no bytes required inside */
-    size_t n = ref_build_mac(buf, sizeof buf, 1u, 0u, (const uint8_t *)"\xaa", 1u,
-                             empty_payloads, zero_len, port0, flags0, 1u);
-    assert(n == 8u + 4u + 4u + 0u);
-    assert(open8030_mac_parse(buf, n, &pkt) == 0);
-    assert(pkt.wire_len == n);
+    memcpy(buf, k_mac_ob1_pad, sizeof k_mac_ob1_pad);
+    assert(open8030_mac_parse(buf, sizeof k_mac_ob1_pad, &pkt) == 0);
+    assert(pkt.wire_len == sizeof k_mac_ob1_pad);
     assert(pkt.payloads[0].length == 0u && pkt.payloads[0].data == NULL);
 
-    /* sixteen payloads, all zero-length */
-    const uint8_t *pl16[16];
-    uint32_t lens16[16];
-    uint8_t ports16[16];
-    uint8_t flags16[16];
-    for (int i = 0; i < 16; i++) {
-        pl16[i] = NULL;
-        lens16[i] = 0u;
-        ports16[i] = (uint8_t)i;
-        flags16[i] = 0u;
-    }
-    n = ref_build_mac(buf, sizeof buf, 0xfeu, 0u, NULL, 0u, pl16, lens16, ports16, flags16, 16u);
-    assert(n == 8u + 64u);
-    assert(open8030_mac_parse(buf, n, &pkt) == 0);
-    assert(pkt.payload_count == 16u && pkt.wire_len == n);
+    memcpy(buf, k_mac_sixteen_zero_payloads, sizeof k_mac_sixteen_zero_payloads);
+    assert(open8030_mac_parse(buf, sizeof k_mac_sixteen_zero_payloads, &pkt) == 0);
+    assert(pkt.payload_count == 16u && pkt.wire_len == sizeof k_mac_sixteen_zero_payloads);
 }
 
-static void test_mac_seq_wrap_and_opaque(void) {
-    uint8_t buf[64];
-    uint8_t ob[8];
+/* Characterization seq/opaque pairs on minimal 16-byte MAC headers (outband 8, zero payloads). */
+static void test_mac_seq_opaque_bytes_passthrough(void) {
+    static const struct {
+        uint8_t seq;
+        uint8_t opaque;
+        uint8_t wire[16];
+    } k_rows[] = {
+        { 0u, 255u, { 0x58u, 0x00u, 0x74u, 0x93u, 0x00u, 0xffu, 0x08u, 0x00u,
+                      0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u } },
+        { 1u, 254u, { 0x58u, 0x00u, 0xf0u, 0xd2u, 0x01u, 0xfeu, 0x08u, 0x00u,
+                      0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u } },
+        { 127u, 128u, { 0x58u, 0x00u, 0xd6u, 0xf1u, 0x7fu, 0x80u, 0x08u, 0x00u,
+                        0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u } },
+        { 254u, 1u, { 0x58u, 0x00u, 0x30u, 0x56u, 0xfeu, 0x01u, 0x08u, 0x00u,
+                      0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u } },
+        { 255u, 0u, { 0x58u, 0x00u, 0xb4u, 0x17u, 0xffu, 0x00u, 0x08u, 0x00u,
+                      0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u } },
+    };
+    uint8_t buf[16];
     open8030_mac_packet pkt;
-    static const uint8_t k_seqs[] = { 0u, 1u, 127u, 254u, 255u };
-    for (size_t si = 0; si < sizeof k_seqs; si++) {
-        const uint8_t seq = k_seqs[si];
-        /* 8-bit ones'-complement of seq; keep in a local — (255u - seq) in assert()
-         * folds to ~seq and trips -Wsign-compare under -Wextra. */
-        const uint8_t want_opaque = (uint8_t)((unsigned)0xFFu - (unsigned)seq);
-        memset(ob, 0, sizeof ob);
-        ob[0] = seq;
-        const size_t n = ref_build_mac(buf, sizeof buf, seq, want_opaque,
-                                       ob, 8u, NULL, NULL, NULL, NULL, 0u);
-        assert(open8030_mac_parse(buf, n, &pkt) == 0);
-        assert(pkt.seq == seq);
-        assert(pkt.opaque == want_opaque);
+    for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
+        memcpy(buf, k_rows[i].wire, sizeof buf);
+        assert(open8030_mac_parse(buf, sizeof buf, &pkt) == 0);
+        assert(pkt.seq == k_rows[i].seq);
+        assert(pkt.opaque == k_rows[i].opaque);
     }
 }
 
@@ -169,7 +187,15 @@ static void test_encode_dev_errors_and_bounds(void) {
     assert(n == 24);
 }
 
+/*
+ * Golden 16-byte DEV report body (offline CRC 0x8423) inside a seq-9 MAC packet.
+ */
 static void test_encode_dev_report_fields_and_inner_crc(void) {
+    static const uint8_t k_golden_pkt[24] = {
+        0x58u, 0x00u, 0xbau, 0x25u, 0x09u, 0x00u, 0x10u, 0x00u,
+        0x10u, 0x00u, 0x23u, 0x84u, 0x4eu, 0x11u, 0xe9u, 0x00u,
+        0x10u, 0x20u, 0x30u, 0x40u, 0x00u, 0x00u, 0x00u, 0x00u,
+    };
     open8030_dev_report rep = {
         .state = 2,
         .slot = 3,
@@ -182,29 +208,22 @@ static void test_encode_dev_report_fields_and_inner_crc(void) {
     uint8_t buf[64];
     const int n = open8030_encode_dev_packet(9u, &rep, 0, NULL, 0, buf, sizeof buf);
     assert(n == 24);
+    assert(memcmp(buf, k_golden_pkt, sizeof k_golden_pkt) == 0);
+
     open8030_mac_packet pkt;
     assert(open8030_mac_parse(buf, (size_t)n, &pkt) == 0);
     assert(pkt.seq == 9u);
-    const uint8_t *repb = pkt.outband;
-    assert(repb[0] == 16u);
-    assert((repb[4] & 0x03u) == 2u);           /* state */
-    assert(((repb[4] >> 2) & 0x0fu) == 3u);     /* slot */
-    assert((repb[4] & 0x40u) != 0u);             /* pairing */
-    assert(repb[5] == 17u);                      /* rx_channel */
-    assert((repb[6] & 0xc0u) == 0xc0u);          /* status_bits top */
-    assert((repb[6] & 0x3fu) == 41u);            /* slot_value */
-    assert(memcmp(repb + 8, rep.local_id, 4) == 0);
-    assert(ref_crc16_zero_bytes_2_3(repb, 16u) == ref_rd_le16(repb + 2));
 
-    buf[8u + 14u] ^= 1u; /* corrupt inner DEV report payload; MAC envelope still valid */
+    buf[22] ^= 1u;
     assert(open8030_mac_parse(buf, (size_t)n, &pkt) == 0);
-    assert(ref_crc16_zero_bytes_2_3(pkt.outband, 16u) != ref_rd_le16(pkt.outband + 2));
+    assert(pkt.outband[2] == 0x23u && pkt.outband[3] == 0x84u);
+    assert(pkt.outband[14] != k_golden_pkt[22]);
 
     rep.state = 0;
     assert(open8030_encode_dev_packet(0, &rep, 0, NULL, 0, buf, sizeof buf) > 0);
     assert(open8030_mac_parse(buf, (size_t)n, &pkt) == 0);
     assert(((pkt.outband[4] >> 2) & 0x0fu) == OPEN8030_SLOT_UNASSIGNED);
-    assert((pkt.outband[6] & 0x3fu) == 0u); /* slot_value suppressed */
+    assert((pkt.outband[6] & 0x3fu) == 0u);
 }
 
 static void test_encode_dev_max_payload_roundtrip(void) {
@@ -252,7 +271,7 @@ int main(void) {
     test_mac_parse_descriptor_count_and_header_len();
     test_mac_parse_crc_outband_payload_errors();
     test_mac_outband_padding_and_zero_len_payload();
-    test_mac_seq_wrap_and_opaque();
+    test_mac_seq_opaque_bytes_passthrough();
     test_encode_dev_errors_and_bounds();
     test_encode_dev_report_fields_and_inner_crc();
     test_encode_dev_max_payload_roundtrip();

@@ -1,10 +1,15 @@
 /*
  * open8030_mac_test_common.h — host-test helpers for service/open8030_mac.c.
  *
- * CRC-16: table-driven CRC-16/XMODEM (poly 0x1021, init 0, MSB-first, no final XOR)
- * per include/open8030_mac.h — algorithm differs from the bit-serial loop in open8030_mac.c.
+ * ref_crc16 / ref_crc16_zero_bytes_2_3: MSB-first CRC-16/XMODEM (poly 0x1021,
+ * init 0, no final XOR) per include/open8030_mac.h. Table accelerates the same
+ * polynomial math as crc16_step() in open8030_mac.c; the independent anchor is
+ * the "123456789" -> 0x31C3 check value (CRC-16/XMODEM catalog vector).
  *
- * ref_build_mac: characterization fixture (pins current wire layout; not an independent spec).
+ * CRC-8 lookup, AP-full wire layout, and MAC descriptor packing are not
+ * specified in include/ or docs/ in this tree. Tests that need valid CRC-8 or
+ * full MAC frames use hand-written byte vectors (computed offline); those are
+ * labeled characterization in the individual test files.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -41,7 +46,6 @@ static inline void ref_wr_le32(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)((v >> 24) & 0xffu);
 }
 
-/* One-byte MSB-first table for poly 0x1021 (distinct from open8030_mac.c crc16_step). */
 static inline uint16_t ref_crc16_table_entry(uint8_t idx) {
     uint16_t crc = (uint16_t)((uint16_t)idx << 8);
     for (int bit = 0; bit < 8; bit++) {
@@ -69,48 +73,6 @@ static inline uint16_t ref_crc16_zero_bytes_2_3(const uint8_t *data, size_t len)
         crc = (uint16_t)((crc << 8) ^ ref_crc16_table_entry(mix));
     }
     return crc;
-}
-
-/* Build a valid 0x58 MAC packet (characterization); returns total wire length or 0 on error. */
-static inline size_t ref_build_mac(uint8_t *buf, size_t cap, uint8_t seq, uint8_t opaque,
-                                   const uint8_t *outband, uint8_t outband_len,
-                                   const uint8_t *payloads[], const uint32_t *payload_lens,
-                                   const uint8_t *payload_ports, const uint8_t *payload_flags,
-                                   uint8_t payload_count) {
-    if (payload_count > OPEN8030_MAX_DESCRIPTORS) return 0u;
-    size_t hdr_len = 8u + (size_t)payload_count * 4u;
-    size_t outband_aligned = ((size_t)outband_len + 3u) & ~(size_t)3u;
-    size_t body = 0u;
-    for (uint8_t i = 0; i < payload_count; i++) body += (size_t)payload_lens[i];
-    size_t total = hdr_len + outband_aligned + body;
-    if (cap < total) return 0u;
-
-    memset(buf, 0, total);
-    buf[0] = OPEN8030_MAC_MAGIC;
-    buf[1] = 0u;
-    buf[4] = seq;
-    buf[5] = opaque;
-    buf[6] = outband_len;
-    buf[7] = payload_count;
-
-    for (uint8_t i = 0; i < payload_count; i++) {
-        uint32_t desc = (payload_lens[i] << 12)
-                      | ((uint32_t)payload_flags[i] << 8)
-                      | (uint32_t)payload_ports[i];
-        ref_wr_le32(buf + 8u + (size_t)i * 4u, desc);
-    }
-    ref_wr_le16(buf + 2, ref_crc16_zero_bytes_2_3(buf, hdr_len));
-
-    if (outband_len > 0u && outband != NULL) memcpy(buf + hdr_len, outband, outband_len);
-    size_t pos = hdr_len + outband_aligned;
-    for (uint8_t i = 0; i < payload_count; i++) {
-        if (payload_lens[i] > 0u && payloads[i] != NULL)
-            memcpy(buf + pos, payloads[i], (size_t)payload_lens[i]);
-        pos += (size_t)payload_lens[i];
-    }
-    assert(pos == total);
-    (void)pos;
-    return total;
 }
 
 #endif /* OPEN8030_MAC_TEST_COMMON_H */
