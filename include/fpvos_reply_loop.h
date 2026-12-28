@@ -228,12 +228,14 @@ FPVOS_LOOP_FN uint32_t fpvos_loop_order(fpvos_reply_loop *l, uint32_t head) {
             l->have[set] |= 1u << rate;
         }
     } else if (kind == FPVOS_SAY_TIMES || kind == FPVOS_SAY_COMMAND) {
-        if (l->head - l->tail >= FPVOS_LOOP_QUEUE) return 0u;
-        const uint32_t k = l->head % FPVOS_LOOP_QUEUE;
-        fpvos_loop_copy(l->queue[k], l->in);
-        l->left[k] = count;
-        l->set[k] = kind == FPVOS_SAY_COMMAND ? 8u : 0u;
-        if (count) l->head++;
+        if (count) {
+            if (l->head - l->tail >= FPVOS_LOOP_QUEUE) return 0u;
+            const uint32_t k = l->head % FPVOS_LOOP_QUEUE;
+            fpvos_loop_copy(l->queue[k], l->in);
+            l->left[k] = count;
+            l->set[k] = kind == FPVOS_SAY_COMMAND ? 8u : 0u;
+            l->head++;
+        }
     } else if (kind == FPVOS_SAY_WIDTH) {
         if (count - 2u < 5u) {
             fpvos_loop_copy(l->asks[count - 2u], l->in);

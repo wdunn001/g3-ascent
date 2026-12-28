@@ -1,0 +1,264 @@
+/*
+ * fpvos_reply_loop_exhaustive_test.c — every reply-loop order kind, resend, timing, malformed input.
+ *
+ * Rules are taken from include/fpvos_reply_loop.h, fpvos_rate.h, fpvos_link.h, fpvos_air_pwr.h.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#undef NDEBUG
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "fpvos_burst.h"
+#include "fpvos_link.h"
+#include "fpvos_rate.h"
+#include "fpvos_reply_loop.h"
+
+static const uint8_t k_ground[4] = { 1, 2, 3, 4 }, k_air[4] = { 0x11, 0x22, 0x33, 0x44 };
+
+static uint32_t take_order(fpvos_reply_loop *l, uint32_t head) {
+    l->in[FPVOS_LOOP_WORDS] = fpvos_loop_check(head, l->in);
+    return fpvos_loop_order(l, head);
+}
+
+static void feed_bits(fpvos_reply_loop *l, uint32_t kind) {
+    fpvos_link lk;
+    fpvos_link_init(&lk, k_ground, 15u, 0, 0u);
+    memcpy(lk.air, k_air, 4u);
+    lk.have_air = 1;
+    lk.login = (kind >= 8u);
+    uint32_t want[FPVOS_LOOP_WORDS];
+    assert(fpvos_link_message(&lk, (uint8_t)(1u << (kind % 8u)), -493312.5, 500.0f, want) == 0);
+    for (uint32_t i = 0u; i < FPVOS_LOOP_WORDS; i++) l->in[i] ^= want[i];
+}
+
+static void test_order_sequence_and_checksum(void) {
+    fpvos_reply_loop l;
+    fpvos_loop_reset(&l);
+    uint32_t no = 0u;
+
+    assert(take_order(&l, FPVOS_SAY_HEAD(0u, 0u, 1u)) == 0u && l.last == 0u);
+    feed_bits(&l, 0u);
+    assert(take_order(&l, FPVOS_SAY_HEAD(0u, 0u, 1u)) == 1u && l.last == 1u);
+
+    const uint32_t head = FPVOS_SAY_HEAD(FPVOS_SAY_ALWAYS, 0u, 2u);
+    memset(l.in, 0, sizeof l.in);
+    l.in[FPVOS_LOOP_WORDS] = fpvos_loop_check(head, l.in);
+    l.in[3] ^= 1u;
+    assert(fpvos_loop_order(&l, head) == 0u && l.bad == 1u && l.last == 1u);
+    l.in[3] ^= 1u;
+    assert(take_order(&l, head) == 1u);
+
+    l.last = 0xfffeu;
+    feed_bits(&l, 1u);
+    no = 0xffffu;
+    assert(take_order(&l, FPVOS_SAY_HEAD(1u, 0u, no)) == 1u && l.last == no);
+    feed_bits(&l, 2u);
+    assert(take_order(&l, FPVOS_SAY_HEAD(2u, 0u, 0u)) == 1u && l.last == 0u);
+}
+
+static void test_times_queue_and_zero_count(void) {
+    fpvos_reply_loop l;
+    fpvos_loop_reset(&l);
+    uint32_t no = 0u;
+    feed_bits(&l, 0u);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_ALWAYS, 0u, ++no)) == 1u);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_GO, 10u, ++no)) == 1u && l.on);
+
+    memset(l.in, 0x11u, sizeof l.in);
+    const uint32_t h0 = FPVOS_SAY_HEAD(FPVOS_SAY_TIMES, 0u, ++no);
+    assert(take_order(&l, h0) == 1u && l.head == l.tail);
+    uint32_t msg[FPVOS_LOOP_WORDS], before_packet = l.packet;
+    fpvos_loop_next(&l, msg);
+    assert(l.packet == ((before_packet + 1u) & 0xffu));
+
+    memset(l.in, 0x22u, sizeof l.in);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_TIMES, 2u, ++no)) == 1u);
+    assert(l.head == l.tail + 1u);
+    fpvos_loop_next(&l, msg);
+    fpvos_loop_next(&l, msg);
+    assert(l.tail == l.head);
+
+    for (uint32_t i = 0u; i < FPVOS_LOOP_QUEUE; i++) {
+        memset(l.in, (int)(0x30u + i), sizeof l.in);
+        assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_TIMES, 1u, ++no)) == 1u);
+    }
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_TIMES, 1u, no + 1u)) == 0u && l.last == no);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_STOP, 0u, ++no)) == 1u && l.head == l.tail);
+}
+
+static void test_stop_go_and_packet_wrap(void) {
+    fpvos_reply_loop l;
+    fpvos_loop_reset(&l);
+    uint32_t no = 0u, msg[FPVOS_LOOP_WORDS];
+    feed_bits(&l, 0u);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_ALWAYS, 0u, ++no)) == 1u);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_GO, 254u, ++no)) == 1u);
+
+    for (uint32_t i = 0u; i < 6u; i++) fpvos_loop_next(&l, msg);
+    assert(l.packet == 4u);
+
+    l.packet = 255u;
+    fpvos_loop_next(&l, msg);
+    assert(l.packet == 0u);
+}
+
+static void test_rate_turn_timing(void) {
+    fpvos_reply_loop l;
+    fpvos_loop_reset(&l);
+    uint32_t no = 0u;
+    fpvos_link k;
+    fpvos_link_init(&k, k_ground, 15u, 0, 0u);
+    memcpy(k.air, k_air, 4u);
+    k.have_air = 1;
+
+    for (uint32_t b = 0u; b < FPVOS_SAY_BITS; b++) {
+        feed_bits(&l, b);
+        assert(take_order(&l, FPVOS_SAY_HEAD(b, 0u, ++no)) == 1u);
+    }
+    fpvos_link x = k;
+    uint32_t want[FPVOS_LOOP_WORDS];
+    assert(fpvos_link_message(&x, 0u, -493312.5, 500.0f, want) == 0);
+    memcpy(l.in, want, sizeof want);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_ALWAYS, 0u, ++no)) == 1u);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_GO, 0u, ++no)) == 1u);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_POLICY, FPVOS_POLICY(1, 1, 0, 1), ++no)) == 1u);
+
+    const int rate = fpvos_rate_index(6);
+    fpvos_link a = k, b;
+    b = a;
+    fpvos_link_ask_rate(&b, 6, 1u);
+    assert(fpvos_link_message(&a, 1u, -493312.5, 500.0f, want) == 0);
+    assert(fpvos_link_message(&b, 1u, -493312.5, 500.0f, l.in) == 0);
+    for (uint32_t i = 0u; i < FPVOS_LOOP_WORDS; i++) l.in[i] ^= want[i];
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_RATE, FPVOS_SAY_RATE_AT((uint32_t)rate, 0u, 0u), ++no)) == 1u);
+    b = a;
+    fpvos_link_ask_rate(&b, 6, 0u);
+    assert(fpvos_link_message(&b, 1u, -493312.5, 500.0f, l.in) == 0);
+    for (uint32_t i = 0u; i < FPVOS_LOOP_WORDS; i++) l.in[i] ^= want[i];
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_RATE, FPVOS_SAY_RATE_AT((uint32_t)rate, 1u, 0u), ++no)) == 1u);
+
+    fpvos_rate_go(&l.rate, rate, 0u);
+    l.ask_left = FPVOS_RATE_RUN;
+    l.packet = 0u;
+    assert(fpvos_loop_turn(&l, 0u, 0u) != 0);
+    assert(l.ask_left == FPVOS_RATE_RUN - 1u);
+    assert(!fpvos_loop_turn(&l, 1u, 0u));
+    l.ask_left = 0u;
+    assert(!fpvos_loop_turn(&l, 0u, 0u));
+    assert(fpvos_loop_turn(&l, 1u, 0u) != 0);
+
+    l.policy &= ~(1u << 5);
+    l.ask_left = FPVOS_RATE_RUN;
+    assert(!fpvos_loop_turn(&l, 0u, 0u) && l.ask_left == 0u);
+}
+
+static void test_width_key_and_fall_times(void) {
+    fpvos_reply_loop l;
+    fpvos_loop_reset(&l);
+    uint32_t no = 0u;
+
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_WIDTH, 99u, ++no)) == 1u && !(l.have_width & 128u));
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_WIDTH, 2u, ++no)) == 1u && (l.have_width & 1u));
+    fpvos_loop_ask_width(&l, 20);
+    assert(l.width_code == 4u && l.width_left == FPVOS_WIDTH_TIMES);
+
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_POLICY, FPVOS_POLICY(0, 0, 0, 1), ++no)) == 1u);
+    fpvos_loop_ask_key(&l);
+    assert(!l.key_left && l.key_owed == 1u);
+    memset(l.in, 0x33u, sizeof l.in);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_WIDTH, FPVOS_SAY_KEY, ++no)) == 1u);
+    assert(l.key_left == FPVOS_KEY_TIMES && !l.key_owed);
+
+    l.watched = 4u;
+    l.level = 8u * FPVOS_FALL_LIMIT * (FPVOS_FALL_ONE / 4u);
+    l.level_n = 8u;
+    const uint32_t rate = 4u;
+    fpvos_loop_half(&l, rate, 4u, 0u, 500u);
+    assert(l.ask_left == FPVOS_FALL_TIMES && l.falls == 1u);
+}
+
+static void test_heard_malformed(void) {
+    fpvos_reply_loop l;
+    fpvos_loop_reset(&l);
+    uint32_t w[32] = { 0 };
+    w[0] = 99u;
+    w[1] = 2u;
+    w[2] = 99u;
+    fpvos_loop_heard(&l, w, 0u, 14u);
+    assert(!l.blocks[0] && !l.passes);
+
+    w[0] = 4u;
+    w[1] = 0u;
+    w[2] = 4u;
+    const uint64_t p0 = l.passes;
+    fpvos_loop_heard(&l, w, 5u, 11u);
+    assert(l.blocks[3] == 1u && l.passes > p0);
+
+    uint32_t head[FPVOS_BURST_HEAD_WORDS] = { 0 };
+    head[FPVOS_BURST_H_RATE] = 99u;
+    fpvos_loop_heard_wide(&l, head);
+    head[FPVOS_BURST_H_RATE] = 1u;
+    head[FPVOS_BURST_H_PAIRS] = 99u;
+    fpvos_loop_heard_wide(&l, head);
+}
+
+static void test_pwr_parts_and_policy_orders(void) {
+    fpvos_reply_loop l;
+    fpvos_loop_reset(&l);
+    uint32_t no = 0u;
+
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_AIR_MOST, 22u, ++no)) == 1u);
+    assert(l.pwr.most == 22);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_AIR_FIXED, 17u, ++no)) == 1u);
+    assert(l.pwr.fixed == 17);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_AIR_SAID, 80u, ++no)) == 1u);
+
+    l.pwr_left = FPVOS_PWR_DOWN_TIMES;
+    l.pwr_level = 20u;
+    l.have_pwr[0] = (1u << FPVOS_SAY_PWR_PARTS) - 1u;
+    static const uint32_t rate_busy = 1u;
+    assert(fpvos_loop_pwr_parts(&l, NULL, 0u) == (1u | 20u << 1));
+    assert(l.pwr_left == FPVOS_PWR_DOWN_TIMES - 1u);
+    assert(!fpvos_loop_pwr_parts(&l, &rate_busy, 0u));
+}
+
+static void test_width_policy_timing(void) {
+    fpvos_reply_loop l;
+    uint64_t now = 1000000u;
+    uint32_t no = 0u, state = FPVOS_LOOP_SURE | FPVOS_LOOP_SEEKS;
+
+    fpvos_loop_reset(&l);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_POLICY, FPVOS_POLICY(1, 1, FPVOS_RATES - 1, 1), ++no)) == 1u);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_WIDTHS, FPVOS_WIDTHS(1, 20, 0), ++no)) == 1u);
+    l.width.steps = 2;
+    l.width.step = 1;
+    l.width.waits = 1;
+    l.width.at[0] = 5;
+    l.width.at[1] = 20;
+    l.rate.on = 1;
+    l.rate.target = 0;
+    l.ask_left = 0;
+    l.width_asked = now;
+    now += FPVOS_RATE_ASK_US - 1u;
+    fpvos_loop_policy(&l, now, 5u, state);
+    assert(!l.width_left);
+    now += 1u;
+    fpvos_loop_policy(&l, now, 5u, state);
+    assert(l.width_left == FPVOS_WIDTH_TIMES);
+    assert(l.ask_left == FPVOS_RATE_RUN);
+}
+
+int main(void) {
+    test_order_sequence_and_checksum();
+    test_times_queue_and_zero_count();
+    test_stop_go_and_packet_wrap();
+    test_rate_turn_timing();
+    test_width_key_and_fall_times();
+    test_heard_malformed();
+    test_pwr_parts_and_policy_orders();
+    test_width_policy_timing();
+    puts("fpvos_reply_loop_exhaustive_test: ok");
+    return 0;
+}
