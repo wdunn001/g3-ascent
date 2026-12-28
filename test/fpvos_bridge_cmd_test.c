@@ -33,6 +33,12 @@ int main(void) {
     assert(fpvs_cmd_again(FPVS_CMD_SCHED_CTL, FPVS_SCHED_OP_STOP, FPVS_FAIL_ANSWER));
     assert(fpvs_cmd_again(FPVS_CMD_SCHED_CTL, FPVS_SCHED_OP_STATUS, FPVS_FAIL_ANSWER));
 
+    /* a retune, and TX power init, set and cal, write absolute values: a second run changes nothing. Loopback captures. */
+    assert(fpvs_cmd_again(FPVS_CMD_TUNE_5G, 0u, FPVS_FAIL_ANSWER));
+    for (uint32_t op = FPVS_TX_PWR_OP_QUERY; op <= FPVS_TX_PWR_OP_CAL_SET; op++)
+        assert(fpvs_cmd_again(FPVS_CMD_TX_PWR, op, FPVS_FAIL_ANSWER));
+    assert(!fpvs_cmd_again(FPVS_CMD_TX_PWR, FPVS_TX_PWR_OP_LOOPBACK, FPVS_FAIL_ANSWER));
+
     printf("fpvos_bridge_cmd_test: OK\n");
     return 0;
 }
