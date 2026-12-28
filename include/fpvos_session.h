@@ -17,7 +17,9 @@
 #include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "ar8030_stream.h"
@@ -76,6 +78,16 @@ static inline void fpvos_session_channel(fpvos_session_place *p, int code, int m
     } else if (code == FPVOS_END_NO_AIR_UNIT && p->away >= 0) {
         p->now = p->now == p->home ? p->away : p->home;
     }
+}
+
+/* Which pair file there is: the receiver writes it anew when an air unit has taken us. The session looks at it because the receiver can end for
+ * any reason after that, and an air unit that is paired has left pairing mode: one that pairs would not talk to it. 0: there is none. */
+static inline uint64_t fpvos_session_pair_mark(const char *assets) {
+    char path[512];
+    struct stat st;
+    const int n = snprintf(path, sizeof path, "%s/pair", assets);
+    if (n < 0 || (size_t)n >= sizeof path || stat(path, &st) != 0) return 0u;
+    return ((uint64_t)st.st_mtim.tv_sec * 1000000000u + (uint64_t)st.st_mtim.tv_nsec) ^ (uint64_t)st.st_ino << 40 ^ 1u;
 }
 
 /* Whether a process holds a lock on the file. */

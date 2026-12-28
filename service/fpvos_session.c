@@ -475,6 +475,7 @@ int cmd_session(int argc, char **argv) {
         channel_note(channel_file, place.now);
         const int64_t t0 = mono_ms();
         (void)fpvos_setting_video(&mode);
+        const uint64_t known = fpvos_session_pair_mark(assets);
         const pid_t pid = child_start(assets, place.now, pair, memcmp(&mode, &missing, sizeof mode) ? &mode : NULL);
         if (pid < 0) {
             printf("session: fork: %s\n", strerror(errno));
@@ -486,6 +487,7 @@ int cmd_session(int argc, char **argv) {
         again = fpvos_session_again(&policy, code, mono_ms() - t0);
         detail = end_text(code);
         if (code == FPVOS_END_LOST || code == FPVOS_END_NO_MODE || code == FPVOS_END_MOVED) pair = 0; /* it was heard and has had its replies */
+        if (fpvos_session_pair_mark(assets) != known) pair = 0; /* it took us, whatever ended the receiver then */
         if (code == FPVOS_END_NO_MODE) missing = mode; /* rather another picture than none */
         if (code == FPVOS_END_SETTING) memset(&missing, 0, sizeof missing); /* chosen anew: worth another try */
         const int was = place.now, to = fpvos_ch_file(move_file);
