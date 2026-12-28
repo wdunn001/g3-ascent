@@ -265,15 +265,16 @@ int open8030_dev_build_next_ul(open8030_dev_fsm *fsm,
     const uint8_t *pay = NULL;
     size_t pay_len = 0u;
     uint8_t pay_port = 0u;
+    int      have_cmd = 0;
     if (fsm->state == OPEN8030_DEV_CONNECTED && fsm->cmd_head != fsm->cmd_tail) {
         uint8_t idx = fsm->cmd_tail % OPEN8030_DEV_CMD_Q_LEN;
         pay      = fsm->cmd_q[idx].data;
         pay_len  = fsm->cmd_q[idx].len;
         pay_port = OPEN8030_PORT_AIR_CMD;
-        fsm->cmd_tail++;
+        have_cmd = 1;
     }
 
-    uint8_t seq = fsm->tx_seq++;
+    uint8_t seq = fsm->tx_seq;
     int wire_len = 0;
     if (mac_out && mac_cap > 0u) {
         wire_len = open8030_encode_dev_packet(seq, &rep, pay_port, pay, pay_len, mac_out, mac_cap);
@@ -284,6 +285,8 @@ int open8030_dev_build_next_ul(open8030_dev_fsm *fsm,
         if (s_len <= 0) return -3;
         if (wire_len == 0) wire_len = s_len;
     }
+    fsm->tx_seq++;
+    if (have_cmd) fsm->cmd_tail++;
     fsm->tx_reports++;
     return wire_len;
 }

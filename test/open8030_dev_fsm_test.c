@@ -1,0 +1,188 @@
+/*
+ * open8030_dev_fsm_test.c — DEV FSM init, MAC/beacon inputs, link tick, state names.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "ar8030_tx.h"
+#include "open8030_dev.h"
+#include "open8030_dev_test_util.h"
+
+static const uint8_t k_local[4] = { 0x46, 0x50, 0x56, 0x03 };
+static const uint8_t k_peer[4]  = { 0xaa, 0xbb, 0xcc, 0xdd };
+static const uint8_t k_other[4] = { 0x11, 0x22, 0x33, 0x44 };
+
+static void test_init_and_set_peer(void) {
+    open8030_dev_fsm fsm;
+    open8030_dev_init(NULL, k_local, 5u, 0); /* no crash */
+    open8030_dev_init(&fsm, NULL, 99u, 0);
+    assert(fsm.state == OPEN8030_DEV_SCANNING);
+    assert(fsm.channel == 15u);
+    assert(fsm.assigned_slot == OPEN8030_SLOT_UNASSIGNED);
+    assert(fsm.want_pairing == 0);
+
+    open8030_dev_init(&fsm, k_local, 41u, 1);
+    assert(fsm.state == OPEN8030_DEV_PAIRING);
+    assert(fsm.channel == 41u);
+    open8030_dev_set_peer(NULL, k_peer);
+    open8030_dev_set_peer(&fsm, NULL);
+    open8030_dev_set_peer(&fsm, k_peer);
+    assert(fsm.state == OPEN8030_DEV_ACQUIRING);
+    assert(fsm.have_peer == 1);
+    assert(fsm.want_pairing == 0);
+    assert(memcmp(fsm.peer_id, k_peer, 4u) == 0);
+}
+
+static void test_beacon_tail_state_transitions(void) {
+    open8030_dev_fsm fsm;
+    uint8_t tail[40];
+    memset(tail, 0, sizeof tail);
+    tail[0] = 0x01u;
+
+    open8030_dev_init(&fsm, k_local, 10u, 0);
+    o8030_ap_ext_bytes(0x0cu, NULL, 0u, NULL, 0u, (const uint8_t(*)[4])&k_other, 1u, (const uint8_t[]){ 0x50u }, 1u,
+                       tail + 16u, sizeof tail - 16u);
+    open8030_dev_on_beacon_tail(&fsm, tail, sizeof tail, 1000u);
+    assert(fsm.state == OPEN8030_DEV_SCANNING);
+    assert(fsm.rx_beacons == 1u);
+
+    open8030_dev_init(&fsm, k_local, 10u, 1);
+    open8030_dev_on_beacon_tail(&fsm, tail, sizeof tail, 2000u);
+    assert(fsm.state == OPEN8030_DEV_PAIRING);
+
+    memset(tail + 16u, 0, sizeof tail - 16u);
+    o8030_ap_ext_bytes(0x04u, NULL, 0u, NULL, 0u, (const uint8_t(*)[4])&k_local, 1u, NULL, 0u,
+                       tail + 16u, sizeof tail - 16u);
+    open8030_dev_on_beacon_tail(&fsm, tail, sizeof tail, 3000u);
+    assert(fsm.state == OPEN8030_DEV_ACQUIRING);
+    assert(fsm.want_pairing == 0);
+
+    open8030_dev_on_beacon_tail(NULL, tail, sizeof tail, 0u);
+    open8030_dev_on_beacon_tail(&fsm, NULL, sizeof tail, 0u);
+    open8030_dev_on_beacon_tail(&fsm, tail, 19u, 0u);
+}
+
+static open8030_mac_packet mac_pkt(uint8_t *ob, size_t ob_len) {
+    open8030_mac_packet pkt;
+    memset(&pkt, 0, sizeof pkt);
+    pkt.outband     = ob;
+    pkt.outband_len = (uint8_t)ob_len;
+    return pkt;
+}
+
+static void test_on_mac_full_pair_connect(void) {
+    open8030_dev_fsm fsm;
+    uint8_t ob[200];
+    uint8_t mac[144];
+    open8030_mac_packet ul;
+
+    open8030_dev_init(&fsm, k_local, 15u, 1);
+    size_t ob_len = o8030_ap_full_outband(1u, 20u, 0x00u, k_peer, k_local, 0u, ob);
+    open8030_dev_on_mac(&fsm, &mac_pkt(ob, ob_len), 100u);
+    assert(fsm.state == OPEN8030_DEV_ACQUIRING);
+    assert(fsm.channel == 20u);
+
+    ob_len = o8030_ap_full_outband(2u, 20u, 0x28u, k_peer, k_local, 0u, ob);
+    open8030_dev_on_mac(&fsm, &mac_pkt(ob, ob_len), 200u);
+    assert(fsm.state == OPEN8030_DEV_CONNECTED);
+    assert(fsm.assigned_slot == 3u); /* lowest set bit in 0x28 */
+
+    uint8_t pending = (uint8_t)(fsm.cmd_head - fsm.cmd_tail);
+    assert(pending == 1u); /* START_VID */
+    assert(open8030_dev_build_next_ul(&fsm, mac, sizeof mac, NULL) > 0);
+    assert(open8030_mac_parse(mac, sizeof mac, &ul) == 0);
+    assert(ul.payload_count == 1u);
+    assert(ul.payloads[0].data[6] == AR8030_CMD_START_VID);
+
+    ob_len = o8030_ap_full_outband(3u, 20u, 0x04u, k_peer, k_local, 0u, ob);
+    open8030_dev_on_mac(&fsm, &mac_pkt(ob, ob_len), 300u);
+    assert(fsm.state == OPEN8030_DEV_CONNECTED);
+    assert(fsm.cmd_head - fsm.cmd_tail == 0u); /* no duplicate START_VID */
+}
+
+static void test_on_mac_peer_mismatch_and_compact(void) {
+    open8030_dev_fsm fsm;
+    uint8_t ob[200];
+    open8030_dev_init(&fsm, k_local, 5u, 0);
+    open8030_dev_set_peer(&fsm, k_peer);
+
+    size_t ob_len = o8030_ap_full_outband(1u, 5u, 0x01u, k_other, NULL, 0u, ob);
+    open8030_dev_on_mac(&fsm, &mac_pkt(ob, ob_len), 1000u);
+    assert(fsm.state == OPEN8030_DEV_ACQUIRING);
+
+    ob_len = o8030_ap_full_outband(2u, 5u, 0x02u, k_peer, NULL, 0u, ob);
+    open8030_dev_on_mac(&fsm, &mac_pkt(ob, ob_len), 2000u);
+    assert(fsm.state == OPEN8030_DEV_CONNECTED);
+    assert(fsm.assigned_slot == 1u);
+
+    uint8_t compact[6];
+    fsm.assigned_slot = 6u;
+    o8030_ap_compact(7u, 1u, 0u, compact);
+    open8030_dev_on_mac(&fsm, &mac_pkt(compact, sizeof compact), 3000u);
+    assert(fsm.assigned_slot == 6u);
+
+    o8030_ap_compact(8u, 2u, 1u, compact);
+    open8030_dev_on_mac(&fsm, &mac_pkt(compact, sizeof compact), 4000u);
+    assert(fsm.state == OPEN8030_DEV_CONNECTED);
+    assert(fsm.assigned_slot == 6u);
+
+    open8030_dev_on_mac(&fsm, NULL, 0u);
+    open8030_mac_packet empty = { 0 };
+    open8030_dev_on_mac(&fsm, &empty, 5000u);
+    assert(fsm.rx_mac_pkts >= 3u);
+}
+
+static void test_tick_link_timeout(void) {
+    open8030_dev_fsm fsm;
+    open8030_dev_init(&fsm, k_local, 3u, 0);
+    open8030_dev_set_peer(&fsm, k_peer);
+    fsm.state         = OPEN8030_DEV_CONNECTED;
+    fsm.assigned_slot = 2u;
+    fsm.last_rx_us    = 1000000ull;
+
+    open8030_dev_tick(&fsm, fsm.last_rx_us);
+    assert(fsm.state == OPEN8030_DEV_CONNECTED);
+    open8030_dev_tick(&fsm, fsm.last_rx_us + 1500000ull);
+    assert(fsm.state == OPEN8030_DEV_CONNECTED);
+    open8030_dev_tick(&fsm, fsm.last_rx_us + 1500001ull);
+    assert(fsm.state == OPEN8030_DEV_ACQUIRING);
+    assert(fsm.assigned_slot == OPEN8030_SLOT_UNASSIGNED);
+
+    open8030_dev_init(&fsm, k_local, 3u, 0);
+    fsm.state      = OPEN8030_DEV_CONNECTED;
+    fsm.have_peer  = 0;
+    fsm.last_rx_us = 0ull;
+    open8030_dev_tick(&fsm, 5000000ull);
+    assert(fsm.state == OPEN8030_DEV_CONNECTED);
+
+    fsm.last_rx_us = 100ull;
+    open8030_dev_tick(&fsm, 2000000ull);
+    assert(fsm.state == OPEN8030_DEV_SCANNING);
+
+    fsm.state = OPEN8030_DEV_PAIRING;
+    fsm.last_rx_us = 100ull;
+    open8030_dev_tick(&fsm, 2000000ull);
+    assert(fsm.state == OPEN8030_DEV_PAIRING);
+}
+
+static void test_state_names(void) {
+    assert(strcmp(open8030_dev_state_name(OPEN8030_DEV_SCANNING), "SCANNING") == 0);
+    assert(strcmp(open8030_dev_state_name(OPEN8030_DEV_PAIRING), "PAIRING") == 0);
+    assert(strcmp(open8030_dev_state_name(OPEN8030_DEV_ACQUIRING), "ACQUIRING") == 0);
+    assert(strcmp(open8030_dev_state_name(OPEN8030_DEV_CONNECTED), "CONNECTED") == 0);
+    assert(strcmp(open8030_dev_state_name((open8030_dev_state)99), "UNKNOWN") == 0);
+}
+
+int main(void) {
+    test_init_and_set_peer();
+    test_beacon_tail_state_transitions();
+    test_on_mac_full_pair_connect();
+    test_on_mac_peer_mismatch_and_compact();
+    test_tick_link_timeout();
+    test_state_names();
+    printf("open8030_dev_fsm_test: MAC/beacon/tick transitions OK\n");
+    return 0;
+}
