@@ -34,7 +34,7 @@ static void test_queue_air_cmd(void) {
     assert(open8030_dev_queue_air_cmd(NULL, AR8030_CMD_POWER, NULL, 0u) == -1);
     assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_POWER, pay1, sizeof pay1) == 0);
 
-    for (int i = 0; i < OPEN8030_DEV_CMD_Q_LEN - 1; i++) {
+    for (uint8_t i = 0u; i < (uint8_t)(OPEN8030_DEV_CMD_Q_LEN - 1u); i++) {
         assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_KEYFRAME, NULL, 0u) == 0);
     }
     assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_KEYFRAME, NULL, 0u) == -2);

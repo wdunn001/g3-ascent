@@ -128,7 +128,8 @@ static void test_is_beacon_tail(void) {
     assert(ext_n >= 4u);
     assert(open8030_is_beacon_tail(NULL, 32u) == 0);
     assert(open8030_is_beacon_tail(tail, 20u) == 0);
-    assert(open8030_is_beacon_tail(tail, 21u) != 0);
+    assert(open8030_is_beacon_tail(tail, 16u + ext_n - 1u) == 0);
+    assert(open8030_is_beacon_tail(tail, 16u + ext_n) != 0);
     /* Truncate peer list mid-TLV */
     assert(open8030_is_beacon_tail(tail, 16u + 4u + 1u) == 0);
     /* Zero bitmap is not an idle beacon */

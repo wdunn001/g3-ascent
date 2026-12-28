@@ -78,15 +78,18 @@ static void test_on_mac_full_pair_connect(void) {
     uint8_t ob[200];
     uint8_t mac[144];
     open8030_mac_packet ul;
+    open8030_mac_packet dl;
 
     open8030_dev_init(&fsm, k_local, 15u, 1);
     size_t ob_len = o8030_ap_full_outband(1u, 20u, 0x00u, k_peer, k_local, 0u, ob);
-    open8030_dev_on_mac(&fsm, &mac_pkt(ob, ob_len), 100u);
+    dl = mac_pkt(ob, ob_len);
+    open8030_dev_on_mac(&fsm, &dl, 100u);
     assert(fsm.state == OPEN8030_DEV_ACQUIRING);
     assert(fsm.channel == 20u);
 
     ob_len = o8030_ap_full_outband(2u, 20u, 0x28u, k_peer, k_local, 0u, ob);
-    open8030_dev_on_mac(&fsm, &mac_pkt(ob, ob_len), 200u);
+    dl = mac_pkt(ob, ob_len);
+    open8030_dev_on_mac(&fsm, &dl, 200u);
     assert(fsm.state == OPEN8030_DEV_CONNECTED);
     assert(fsm.assigned_slot == 3u); /* lowest set bit in 0x28 */
 
@@ -98,7 +101,8 @@ static void test_on_mac_full_pair_connect(void) {
     assert(ul.payloads[0].data[6] == AR8030_CMD_START_VID);
 
     ob_len = o8030_ap_full_outband(3u, 20u, 0x04u, k_peer, k_local, 0u, ob);
-    open8030_dev_on_mac(&fsm, &mac_pkt(ob, ob_len), 300u);
+    dl = mac_pkt(ob, ob_len);
+    open8030_dev_on_mac(&fsm, &dl, 300u);
     assert(fsm.state == OPEN8030_DEV_CONNECTED);
     assert(fsm.cmd_head - fsm.cmd_tail == 0u); /* no duplicate START_VID */
 }
@@ -106,26 +110,31 @@ static void test_on_mac_full_pair_connect(void) {
 static void test_on_mac_peer_mismatch_and_compact(void) {
     open8030_dev_fsm fsm;
     uint8_t ob[200];
+    open8030_mac_packet dl;
     open8030_dev_init(&fsm, k_local, 5u, 0);
     open8030_dev_set_peer(&fsm, k_peer);
 
     size_t ob_len = o8030_ap_full_outband(1u, 5u, 0x01u, k_other, NULL, 0u, ob);
-    open8030_dev_on_mac(&fsm, &mac_pkt(ob, ob_len), 1000u);
+    dl = mac_pkt(ob, ob_len);
+    open8030_dev_on_mac(&fsm, &dl, 1000u);
     assert(fsm.state == OPEN8030_DEV_ACQUIRING);
 
     ob_len = o8030_ap_full_outband(2u, 5u, 0x02u, k_peer, NULL, 0u, ob);
-    open8030_dev_on_mac(&fsm, &mac_pkt(ob, ob_len), 2000u);
+    dl = mac_pkt(ob, ob_len);
+    open8030_dev_on_mac(&fsm, &dl, 2000u);
     assert(fsm.state == OPEN8030_DEV_CONNECTED);
     assert(fsm.assigned_slot == 1u);
 
     uint8_t compact[6];
     fsm.assigned_slot = 6u;
     o8030_ap_compact(7u, 1u, 0u, compact);
-    open8030_dev_on_mac(&fsm, &mac_pkt(compact, sizeof compact), 3000u);
+    dl = mac_pkt(compact, sizeof compact);
+    open8030_dev_on_mac(&fsm, &dl, 3000u);
     assert(fsm.assigned_slot == 6u);
 
     o8030_ap_compact(8u, 2u, 1u, compact);
-    open8030_dev_on_mac(&fsm, &mac_pkt(compact, sizeof compact), 4000u);
+    dl = mac_pkt(compact, sizeof compact);
+    open8030_dev_on_mac(&fsm, &dl, 4000u);
     assert(fsm.state == OPEN8030_DEV_CONNECTED);
     assert(fsm.assigned_slot == 6u);
 
