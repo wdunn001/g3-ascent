@@ -71,19 +71,20 @@ static inline size_t test_tel_type2(uint8_t *out, const uint8_t *msp, size_t msp
     return 7u + plen;
 }
 
-/* kestrel-air style info (type 0x50): body is key=value lines; zero pad + CRC-32C after body. */
+/* kestrel-air style info (type 0x50): key=value lines; pad, CRC-32C — same layout as ar8030_codecs_test. */
 static inline size_t test_info_frame_build(uint8_t *out, size_t out_cap, const char *body, size_t body_len) {
-    const size_t all = body_len + 11u;
+    const size_t plen = body_len + 1u; /* FE A5 length includes type byte at out[6] */
+    const size_t all = plen + 11u;
     if (out_cap < all) return 0u;
     memset(out, 0, all);
-    test_fe_a5_hdr(out, 2u, body_len + 1u, 0x50u);
+    test_fe_a5_hdr(out, 2u, plen, 0x50u);
     memcpy(out + 7u, body, body_len);
-    out[6u + body_len] = 0u;
-    const uint32_t crc = test_crc32c_ref(out, 7u + body_len);
-    out[7u + body_len + 0u] = (uint8_t)(crc & 0xffu);
-    out[7u + body_len + 1u] = (uint8_t)((crc >> 8) & 0xffu);
-    out[7u + body_len + 2u] = (uint8_t)((crc >> 16) & 0xffu);
-    out[7u + body_len + 3u] = (uint8_t)((crc >> 24) & 0xffu);
+    out[6u + plen] = 0u;
+    const uint32_t crc = test_crc32c_ref(out, 7u + plen);
+    out[7u + plen + 0u] = (uint8_t)(crc & 0xffu);
+    out[7u + plen + 1u] = (uint8_t)((crc >> 8) & 0xffu);
+    out[7u + plen + 2u] = (uint8_t)((crc >> 16) & 0xffu);
+    out[7u + plen + 3u] = (uint8_t)((crc >> 24) & 0xffu);
     return all;
 }
 

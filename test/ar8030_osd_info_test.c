@@ -114,10 +114,10 @@ static void test_info_oversize_and_reset(void) {
     ar8030_osd_init(&p);
     uint8_t frame[AR8030_INFO_MAX + 64];
     memset(frame, 'a', sizeof frame);
-    const size_t body = AR8030_INFO_MAX; /* all = body+11 > INFO_MAX */
-    test_fe_a5_hdr(frame, 1u, body + 1u, 0x50u);
+    const size_t plen = AR8030_INFO_MAX + 1u; /* reassembled frame is plen+11 bytes (> INFO_MAX) */
+    test_fe_a5_hdr(frame, 1u, plen, 0x50u);
     frame[2] = (uint8_t)(frame[3] + frame[4] + frame[5]);
-    assert(ar8030_osd_push(&p, frame, body + 11u) == 0);
+    assert(ar8030_osd_push(&p, frame, plen + 11u) == 0);
     assert(p.air.models == 0u && p.info_len == 0u);
     static const char body_ok[] = "model=ok\n";
     const size_t all = test_info_frame_build(frame, sizeof frame, body_ok, sizeof body_ok - 1u);
