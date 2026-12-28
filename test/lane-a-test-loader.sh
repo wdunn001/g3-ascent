@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# lane/q-a-test-loader — host tests for service/s2_loader.c (run from repo root).
+# SPDX-License-Identifier: AGPL-3.0-or-later
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+CFLAGS=(-std=c11 -Wall -Wextra -Werror -Iinclude -Igen)
+
+cc "${CFLAGS[@]}" service/s2_loader.c test/s2_loader_slot_wire_test.c -o /tmp/s2_loader_slot_wire_test
+/tmp/s2_loader_slot_wire_test
+
+cc "${CFLAGS[@]}" -D_DEFAULT_SOURCE test/s2_loader_host_test.c -o /tmp/s2_loader_host_test
+/tmp/s2_loader_host_test
+
+cc "${CFLAGS[@]}" -D_DEFAULT_SOURCE test/s2_loader_bridge_pay_test.c -o /tmp/s2_loader_bridge_pay_test
+/tmp/s2_loader_bridge_pay_test

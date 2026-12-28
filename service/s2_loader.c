@@ -1736,6 +1736,15 @@ void s2_fiq_slot_copy(uint8_t dst[S2_FIQ_SLOT_BYTES], const uint8_t src[S2_FIQ_S
     const size_t wire = slot_wire_bytes(src);
     memcpy(dst, src, wire);
     if (wire == S2_FIQ_SLOT_BYTES) return;
-    memcpy(dst + S2_FIQ_TLM_OFF, src + S2_FIQ_TLM_OFF, S2_WIRE_TLM_BYTES);
-    memcpy(dst + S2_FIQ_SLOT_BYTES - 4u, src + S2_FIQ_SLOT_BYTES - 4u, 4u);
+    if (wire == S2_WIRE_WORDS) {
+        memcpy(dst + S2_FIQ_TLM_OFF, src + S2_WIRE_WORDS_TLM, S2_WIRE_TLM_BYTES);
+        memcpy(dst + S2_FIQ_SLOT_BYTES - 4u, src + S2_WIRE_WORDS - 4u, 4u);
+        return;
+    }
+    if (wire == FPVOS_BURST_SLOT) {
+        memcpy(dst + S2_FIQ_TLM_OFF, src + FPVOS_BURST_SLOT_TLM, S2_WIRE_TLM_BYTES);
+        memcpy(dst + S2_FIQ_SLOT_BYTES - 4u, src + FPVOS_BURST_SLOT - 4u, 4u);
+        return;
+    }
+    memcpy(dst + S2_FIQ_TLM_OFF, src + S2_FIQ_TLM_OFF - wire, S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
 }
