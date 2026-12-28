@@ -45,6 +45,20 @@ static int is_pilot(int symbol, int tone) {
     return carrier_of(tone) % 9 == 8 - 3 * (symbol % 3);
 }
 
+/* Downlink tone-sign LFSR at (carrier + SIGN_AT - symbol) % 2047; pilots carry unsigned 0 (architecture.md). */
+static void tone_sign_seq(uint8_t x[2047]) {
+    static const uint8_t q[11] = { 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 0 };
+    memcpy(x, q, sizeof q);
+    for (int i = 11; i < 2047; i++) x[i] = (uint8_t)(x[i - 11] ^ x[i - 2]);
+}
+
+static uint8_t unsigned_tone_bit(const uint8_t bits[FPVOS_REPLY_SYMBOLS * FPVOS_REPLY_TONES],
+                                 const uint8_t sign[2047], int symbol, int tone) {
+    const int c = carrier_of(tone);
+    return (uint8_t)(bits[symbol * (int)FPVOS_REPLY_TONES + tone] ^
+                     sign[(c + 218 - symbol) % 2047]);
+}
+
 static void test_identity(void) {
     static const uint8_t z[4];
     assert(fpvos_reply_identity(z) == 0u);
@@ -134,10 +148,12 @@ static void test_bits_errors_and_bounds(void) {
     assert(fpvos_reply_bits(8u, ctl, packet, 4u, b1) == 0);
     assert(memcmp(b0, b1, sizeof b0) != 0);
 
+    uint8_t sign[2047];
+    tone_sign_seq(sign);
     for (int s = 0; s < (int)FPVOS_REPLY_SYMBOLS; s++)
         for (int t = 0; t < (int)FPVOS_REPLY_TONES; t++)
             if (is_pilot(s, t))
-                assert(!b0[s * (int)FPVOS_REPLY_TONES + t]);
+                assert(!unsigned_tone_bit(b0, sign, s, t));
 }
 
 static void test_wave_and_dsp(void) {
