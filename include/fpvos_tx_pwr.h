@@ -415,6 +415,8 @@ static inline void fpvos_tx_pwr_solve(const struct fpvos_tx_pwr_query *q,
     int32_t cap = (int32_t)reg_cap;
     if (q->mimo_2tx) cap -= 6;
     if (temps && temps->throttle) cap -= 12;
+    /* The table ends at FPVOS_TX_MIN_PWR_HDB, and the target is raised to that below: a ceiling under it cannot be kept */
+    if (cap < FPVOS_TX_MIN_PWR_HDB) rej |= FPVOS_TX_REJ_FORBIDDEN_CH;
     int32_t ucap = user_cap_hdb; /* 0 is 0 dBm */
     if (ucap < FPVOS_TX_MIN_PWR_HDB) ucap = FPVOS_TX_MIN_PWR_HDB;
     if (ucap > FPVOS_TX_MAX_CAP_HDB) ucap = FPVOS_TX_MAX_CAP_HDB;
@@ -484,7 +486,7 @@ static inline void fpvos_tx_pwr_solve(const struct fpvos_tx_pwr_query *q,
 /* Map 2-letter ISO country code (e.g. from live cp_nvram.bin +0x51 or system props) to pwr.bin block.
  * Only explicit FCC jurisdictions select block 0; everything else safely defaults to CE block 1 (+12.5 dBm). */
 static inline uint32_t fpvos_tx_region_from_cc(const char *cc) {
-    if (!cc || !cc[0] || !cc[1]) return FPVOS_TX_REGION_CE;
+    if (!cc || !cc[0] || !cc[1] || cc[2] != '\0') return FPVOS_TX_REGION_CE;
     char c0 = (cc[0] >= 'a' && cc[0] <= 'z') ? (char)(cc[0] - 32) : cc[0];
     char c1 = (cc[1] >= 'a' && cc[1] <= 'z') ? (char)(cc[1] - 32) : cc[1];
     if ((c0 == 'U' && c1 == 'S') ||
