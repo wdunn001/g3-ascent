@@ -162,6 +162,7 @@ int main(void) {
     static const double k_snr[] = { 2, 5, 8, 12, 16, 20, 26 };
     for (int mhz = 10; mhz <= 40; mhz *= 2) for (int i = 0; i < 7; i++) down(mhz, k_mcs[i], i % 2 ? 0x8c : 0, k_snr[i], 0.013 * i - 0.03, 0.17 * i, i % 3 == 0);
     for (int i = 0; i < 12; i++) assert(up(-9000.0 + 1700.0 * i, i % 2 ? 6.0 : 25.0, 100 + 150 * i, 900u + (uint32_t)i, 1));
+    assert(up(-65000.0, 10.0, 300, 77u, 1) && up(65000.0, 10.0, 900, 78u, 1));
     int through = 0;
     for (int i = 0; i < 20; i++) through += up(0.0, -12.0, 500, 40u + (uint32_t)i, 0);
     assert(through == 0);

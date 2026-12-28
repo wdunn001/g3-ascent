@@ -25,6 +25,7 @@ typedef struct {
 } gog_session;
 void gog_session_start(const gog_session *s);
 void gog_session_width(int most_mhz);           /* the setting "Max bandwidth" changes: the user's doing, or it belongs to one air unit and another came */
+void gog_session_power(int power);              /* the list "Air unit power": mW, and 1 for "up to" that many. Without it: 25 */
 void gog_session_stop(void);                    /* the menu's Stop */
 void gog_session_cut(void);                     /* the goggles' battery is taken out */
 typedef struct { int runs, starts, code; } gog_session_state; /* `code`: what the last receiver ended with, -1: none has */

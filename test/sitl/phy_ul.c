@@ -93,11 +93,12 @@ int sitl_ul_take(const ar8030_cf *x, int n, uint8_t identity, sitl_ul *out) {
         e -= (double)(x[i].re * x[i].re + x[i].im * x[i].im + x[i + FFT].re * x[i + FFT].re + x[i + FFT].im * x[i + FFT].im) / 2.0;
     }
     if (at < 0 || best < 0.25) return 0;
-    /* less than half a turn in 512 samples: carriers up to 5.4 kHz off, or whole tones more, which the training symbol tells */
+    /* less than half a turn in 512 samples: carriers up to 5.4 kHz off, or whole tones more, which the training symbol tells. How far a real
+     * air unit looks is not known: here it is as far as two crystals of 10 ppm and a little can be apart */
     const double part = atan2(fim, fre) / (2.0 * PI * FFT);
     ar8030_cf h[TONES], y[TONES];
     double top = 0.0, delay = 0.0, step = part;
-    for (int whole = -3; whole <= 3; whole++) {
+    for (int whole = -7; whole <= 7; whole++) {
         const double s = part + (double)whole / FFT;
         ar8030_cf z[TONES];
         window(x, at + 8, s, z);

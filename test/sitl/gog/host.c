@@ -277,6 +277,11 @@ void gog_session_width(int most_mhz) {
     const int n = snprintf(line, sizeof line, TG_FPVOS_WIDTH_KEY "=%d MHz\n", most_mhz);
     sh_file(g_root, TG_PATH_CONFIG "/" TG_FPVOS_SETTINGS_FILE, line, (size_t)n);
 }
+void gog_session_power(int power) {
+    char line[16];
+    const int n = snprintf(line, sizeof line, "%d\n", power);
+    sh_file(g_root, DATA "/" TG_FPVOS_POWER_FILE, line, (size_t)n);
+}
 static void *session(void *mine) {
     const uint32_t me = (uint32_t)(uintptr_t)mine;
     fpvos_session_place place = { g_s.channel, g_s.channel, -1 };

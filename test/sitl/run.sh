@@ -20,7 +20,7 @@ one() { # name[=arg]
     return $r
 }
 export -f one; export OUT
-[ $# -gt 0 ] || set -- phy_test radio_test pair unpaired wide ten newcomer rates noise osd heat replies fades reboot restart echo crystal=-9 crystal=11 blackout=300 blackout=3000
+[ $# -gt 0 ] || set -- phy_test radio_test pair unpaired wide ten newcomer rates power noise osd heat replies fades reboot restart echo crystal=-9 crystal=11 blackout=300 blackout=3000
 printf '%s\n' "$@" | xargs -P "${SITL_JOBS:-4}" -I{} bash -c 'one {}'
 r=$?
 [ $r = 0 ] && echo "sitl: ok" || echo "sitl: FAILED"

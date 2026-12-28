@@ -255,6 +255,43 @@ static void s_rates(void) {
     sim_sleep(2 * SIM_S);
     well(3);
 }
+/* The level on the air for so many seconds: its least and its most */
+static void levels(double secs, int *least, int *most) {
+    *least = 99, *most = -99;
+    for (int i = 0; i < secs * 100.0; i++) {
+        sim_sleep(10 * SIM_MS);
+        const int is = air_radio_look()->dbm;
+        if (is < *least) *least = is;
+        if (is > *most) *most = is;
+    }
+}
+/* What the goggles ask of the air unit's power. An Ascent Lite's highest level is 19 dBm (kestrel-air's power_levels.h) */
+static void s_power(void) {
+    int least, most, top = -99;
+    gog_session_power(501); /* as set for another air unit that has it */
+    pair();
+    levels(3, &least, &most);
+    ok(least == 13 && most == 13, "not armed: low power, %d to %d dBm", least, most);
+    air_around.armed = 1;
+    const double up = UNTIL(air_radio_look()->dbm > 13, 5);
+    ok(up >= 0, "armed: %d dBm %.2f s later", air_radio_look()->dbm, up);
+    levels(12, &least, &most), top = most > top ? most : top;
+    ok(least >= 16 && least < 19, "a strong signal: down to %d dBm", least);
+    chan.loss_db = 100;
+    const double t = UNTIL(air_radio_look()->dbm == 19, 5);
+    ok(t >= 0 && t < 1, "a weak one: all of its 19 dBm %.2f s later", t);
+    levels(5, &least, &most), top = most > top ? most : top;
+    ok(least == 19, "and it stays there: %d dBm", least);
+    chan.up_lose = 0.5; /* requests get lost */
+    for (int i = 0; i < 6; i++) chan.loss_db = i & 1 ? 100 : 70, levels(5, &least, &most), top = most > top ? most : top;
+    chan.up_lose = 0, chan.loss_db = 70;
+    ok(linked(), "with every other reply lost the link stays");
+    air_around.armed = 0;
+    const double down = UNTIL(air_radio_look()->dbm == 13, 5);
+    ok(down >= 0, "landed: %d dBm %.2f s later", air_radio_look()->dbm, down);
+    ok(top <= 19, "never more than its 19 dBm: %d", top);
+    whole("all in all");
+}
 static void s_noise(void) { /* noise for a while, as from another transmitter: 20 dB more */
     pair();
     ok(UNTIL(mhz() == 20 && mcs() >= 8, 12) >= 0, "20 MHz, MCS %d", mcs());
@@ -452,6 +489,7 @@ static const struct { const char *name; void (*fn)(void); const char *what; } k_
     { "ten", s_ten, "up to 10 MHz" },
     { "newcomer", s_newcomer, "the settings change right after pairing" },
     { "rates", s_rates, "the signal fades to nothing and comes back" },
+    { "power", s_power, "the air unit's power, asked for by the goggles" },
     { "noise", s_noise, "bursts of noise" },
     { "osd", s_osd, "screens from 2 x 10 to 20 x 53, and armed" },
     { "heat", s_heat, "the camera off for heat, and back" },

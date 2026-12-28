@@ -26,8 +26,8 @@ of the air unit (`fetch.sh`). A simulated second takes 5 to 20 s at 20 MHz and m
 | Part | Model |
 |---|---|
 | The air (`chan.c`) | Loss, a gain for each antenna, one reflection, noise, carrier offset, lost bursts and replies. No Doppler, no moving echoes, no other transmitters |
-| The air unit's transmitter and receiver (`phy_dl.c`, `phy_ul.c`) | Written from this repository's receiver and transmitter and from Open8030's registers. **An error that receiver and transmitter share does not show here** |
-| The AR8030's registers, frame and interrupts (`air/radio.c`) | From Open8030's source. Its receive window, the baseband's defaults and what it does with a repeated block are inferred |
+| The air unit's transmitter and receiver (`phy_dl.c`, `phy_ul.c`) | Written from this repository's receiver and transmitter and from Open8030's registers. **An error that receiver and transmitter share does not show here**. How far off a carrier a real air unit still hears is not known: this one hears 70 kHz |
+| The AR8030's registers, frame and interrupts (`air/radio.c`) | From Open8030's source. Its receive window, the baseband's defaults and what it does with a repeated block are inferred. So is that a header's own CRC reads as 0: if it does not, Open8030 drops nearly every request for its power |
 | Bus, camera, encoder, IMU, flight controller, board (`air/`) | The encoder makes coded pictures of the right size, number of slices and timing, filled with noise. No picture is ever coded or decoded |
 | The Sparrow2 (`gog/radio.c`) | Timer, sample rings, the L1C with its gain control and its transmitter with the checks and the limit on duty. From the bridge's source and `docs/` |
 | The CEVA DSP (`gog/dsp.c`) | The C models that the host tests check the DSP's programs against. How long a job takes is a guess |

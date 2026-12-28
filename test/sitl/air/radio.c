@@ -222,6 +222,8 @@ EVENT(ev_uplink) {
     g_look.reply_at_us = (double)(from - g_t0) / 1e6 + (u.at - 512) / 5.6;
     g_confirmed = 1;
     g_look.replies++;
+    /* Without the header's own CRC: whether it is to be read there is not known, but Open8030 takes a request for its power only if those bits are 0 */
+    u.info[10] = u.info[11] = 0;
     for (int w = 0; w < 3; w++) memcpy(reg(BB + 0xf04u + 4u * (uint32_t)w), u.info + 4 * w, 4);
     *reg(BB + 0xf00u) = 0x0096u; /* valid, user 0 */
     *reg(BB + 0xea0u) = 600u;
