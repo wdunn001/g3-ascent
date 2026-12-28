@@ -139,13 +139,16 @@ static void test_mac_seq_wrap_and_opaque(void) {
     static const uint8_t k_seqs[] = { 0u, 1u, 127u, 254u, 255u };
     for (size_t si = 0; si < sizeof k_seqs; si++) {
         const uint8_t seq = k_seqs[si];
+        /* 8-bit ones'-complement of seq; keep in a local — (255u - seq) in assert()
+         * folds to ~seq and trips -Wsign-compare under -Wextra. */
+        const uint8_t want_opaque = (uint8_t)((unsigned)0xFFu - (unsigned)seq);
         memset(ob, 0, sizeof ob);
         ob[0] = seq;
-        const size_t n = ref_build_mac(buf, sizeof buf, seq, (uint8_t)(255u - seq),
+        const size_t n = ref_build_mac(buf, sizeof buf, seq, want_opaque,
                                        ob, 8u, NULL, NULL, NULL, NULL, 0u);
         assert(open8030_mac_parse(buf, n, &pkt) == 0);
         assert(pkt.seq == seq);
-        assert(pkt.opaque == (uint8_t)(255u - seq));
+        assert(pkt.opaque == want_opaque);
     }
 }
 
