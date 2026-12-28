@@ -70,9 +70,10 @@ static void test_info_strips_camlock(void) {
     assert(p.air.strips_now == 3u && p.air.strips == 7u);
     assert(p.air.camlock > 12.4f && p.air.camlock < 12.6f);
     static const char bad[] = "strips=0/4\nstrips=9/1\nstrips=12/34\nmodel=x\n";
-    assert(test_info_frame_build(frame, sizeof frame, bad, sizeof bad - 1u) > 0u);
+    const size_t all_bad = test_info_frame_build(frame, sizeof frame, bad, sizeof bad - 1u);
+    assert(all_bad > 0u);
     ar8030_osd_init(&p);
-    assert(ar8030_osd_push(&p, frame, all) == 0);
+    assert(ar8030_osd_push(&p, frame, all_bad) == 0);
     assert(p.air.strips_now == 0u && p.air.strips == 0u);
 }
 
