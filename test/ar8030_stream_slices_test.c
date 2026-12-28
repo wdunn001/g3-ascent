@@ -22,8 +22,8 @@ typedef struct {
 
 static void on_au(const uint8_t *au, size_t len, int is_key, void *v) {
     sink_t *s = v;
-    CHECK(len >= 8u);
-    CHECK(au[0] == 0 && au[1] == 0 && au[2] == 0 && au[3] == 1);
+    assert(len >= 8u);
+    assert(au[0] == 0 && au[1] == 0 && au[2] == 0 && au[3] == 1);
     if (s->aus < 8) s->au_lens[s->aus] = len;
     s->aus++;
     s->keys += is_key;
@@ -67,7 +67,7 @@ static int test_two_slice_key_then_p(void) {
 }
 
 static int test_reorder_slices(void) {
-    uint8_t wire[512], s0[64], s1[16], p_pay[16];
+    uint8_t wire[512], s0[64], p_pay[16];
     const size_t k0 = ar8030_test_key_payload(s0, sizeof s0);
     CHECK(k0 > 0u);
     CHECK(ar8030_test_p_payload(p_pay, sizeof p_pay) == 11u);
@@ -245,7 +245,7 @@ static int test_reset_clears_reassembly(void) {
 }
 
 static int test_start_code_alignment_and_leading_garbage(void) {
-    uint8_t wire[512], pay[16];
+    uint8_t pay[16];
     CHECK(ar8030_test_p_payload(pay, sizeof pay) == 11u);
     uint8_t blob[128];
     memset(blob, 0x99, 11u);
