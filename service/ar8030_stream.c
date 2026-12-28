@@ -83,7 +83,7 @@ static void report_damage(ar8030_video_stream *s) {
 static int au_complete(const ar8030_video_stream *s) {
     if (s->hurt) return 0;
     if (s->slice_mask == 0u) return 1; /* the air unit does not number its slices */
-    return s->slices_n != 0u && s->slice_mask == (1u << s->slices_n) - 1u;
+    return s->slices_n != 0u && s->slice_mask == (uint32_t)((1ull << s->slices_n) - 1u); /* up to 32 */
 }
 
 static void flush_au(ar8030_video_stream *s) {

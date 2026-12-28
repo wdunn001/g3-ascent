@@ -322,6 +322,23 @@ static void test_video_stream_camera_imu(void) {
 
 typedef struct { int strips, keys, damaged; uint16_t picture; uint8_t last, index; } strip_sink;
 
+/* The slice number is 5 bits, from the air: a picture of 32 slices is complete with all of them. */
+static void test_video_stream_32_slices(void) {
+    static uint8_t wire[32 * 256];
+    uint8_t first[] = { 0, 0, 0, 1, 32u << 1, 1, 0x44, 0, 0, 0, 1, 19u << 1, 1, 0x80, 0x66 };
+    uint8_t rest[] = { 0, 0, 0, 1, 19u << 1, 1, 0x40, 0x66 };
+    size_t off = 0;
+    for (unsigned k = 0; k < 32; k++)
+        off += slice_record(wire + off, 1, k ? rest : first, k ? sizeof rest : sizeof first,
+                            (uint8_t)(k | (k == 31 ? AR8030_SLICE_LAST : AR8030_SLICE_MORE)));
+    sei_sink sink = { 0 };
+    ar8030_video_stream s;
+    assert(ar8030_stream_init(&s, on_sei_au, on_sei_damage, &sink) == 0);
+    ar8030_stream_push(&s, wire, off);
+    assert(sink.count == 1 && sink.damaged == 0);
+    ar8030_stream_free(&s);
+}
+
 static void on_test_strip(const ar8030_strip *st, const uint8_t *au, size_t len, void *vctx) {
     strip_sink *c = vctx;
     assert(len > 4u && au[2] <= 1u && st->overlap == 16u);
@@ -580,6 +597,7 @@ int main(void) {
     test_video_stream_records_and_framing();
     test_video_stream_strips();
     test_video_stream_camera_imu();
+    test_video_stream_32_slices();
     test_osd_and_air_commands();
     printf("ar8030_codecs_test: all tests passed\n");
     return 0;
