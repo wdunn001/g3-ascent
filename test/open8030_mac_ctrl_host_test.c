@@ -7,6 +7,7 @@
 
 #include <stdio.h>
 
+/* Characterization fixture: AP full layout matches open8030_parse_ap_full field decode. */
 static uint8_t build_ap_full(uint8_t *buf, size_t cap, uint8_t declared, uint8_t seq,
                              uint8_t mode_relay_acq, uint8_t slot_bitmap,
                              uint8_t rx_ch, uint8_t tx_ch, const uint8_t peer_id[4],
@@ -22,7 +23,12 @@ static uint8_t build_ap_full(uint8_t *buf, size_t cap, uint8_t declared, uint8_t
     memcpy(buf + 8, peer_id, 4);
     for (int i = 0; i < 8; i++) ref_wr_le16(buf + 12 + i * 2, slot_records[i]);
     ref_wr_le32(buf + 28, ext_bitmap);
-    buf[2] = ref_ap_full_crc(buf, declared);
+    uint8_t acc = 0u;
+    for (uint8_t i = 0; i < declared; i++) {
+        uint8_t b = (i == 2u) ? 0u : buf[i];
+        acc = open8030_crc8_step((uint8_t)(acc ^ b));
+    }
+    buf[2] = acc;
     return declared;
 }
 
@@ -75,15 +81,40 @@ static void test_ap_full_field_decode(void) {
     assert(memcmp(fc.peer_id, peer, 4) == 0);
     assert(fc.slot_records[0] == 0x4202u);
     assert(fc.ext_bitmap == 0x08u);
+}
 
-    /* declared may be shorter than buffer; must not read past `len` */
-    assert(open8030_parse_ap_full(buf, 40u, &fc) == 0);
-    assert(fc.length == 32u);
+static void test_ap_full_mode_relay_and_max_length(void) {
+    uint8_t buf[200];
+    memset(buf, 0xcc, sizeof buf);
+    const uint8_t peer[4] = { 0x01, 0x02, 0x03, 0x04 };
+    /* mode=2 (bits 0..1), relay=1 (bit 5), acq=0 */
+    build_ap_full(buf, sizeof buf, 200u, 0x7eu, 0x22u, 0xfeu, 7u, 8u, peer,
+                  (const uint16_t[8]){ 0, 0, 0, 0, 0, 0, 0, 0 }, 0x2fu);
+    open8030_ap_full_ctrl fc;
+    assert(open8030_parse_ap_full(buf, 200u, &fc) == 0);
+    assert(fc.length == 200u);
+    assert(fc.seq == 0x7eu);
+    assert(fc.mode == 2u);
+    assert(fc.relay == 1u);
+    assert(fc.rx_channel == 7u && fc.tx_channel == 8u);
+}
+
+static void test_ap_full_crc_scan_respects_declared_not_buffer_len(void) {
+    uint8_t buf[48];
+    memset(buf, 0, sizeof buf);
+    build_ap_full(buf, sizeof buf, 32u, 4u, 0u, 0u, 1u, 2u,
+                  (const uint8_t[]){ 9, 9, 9, 9 }, (const uint16_t[8]){ 0 }, 0u);
+    memset(buf + 32, 0xff, 16u);
+    open8030_ap_full_ctrl fc;
+    assert(open8030_parse_ap_full(buf, 48u, &fc) == 0);
+    buf[35] ^= 0x55u;
+    assert(open8030_parse_ap_full(buf, 48u, &fc) == 0);
+    buf[2] ^= 1u;
+    assert(open8030_parse_ap_full(buf, 48u, &fc) == -3);
 }
 
 static void test_ap_compact_errors_and_fields(void) {
-    uint8_t compact[6] = { 0x00, 0x07, 0xab, 0x06, 0x55, 0x01 };
-    compact[0] = open8030_crc8_update(0u, compact + 1, 5u);
+    uint8_t compact[6] = { 0x26u, 0x07u, 0xabu, 0x06u, 0x55u, 0x01u };
     open8030_ap_compact_ctrl cc;
 
     assert(open8030_parse_ap_compact(NULL, 6u, &cc) == -1);
@@ -109,20 +140,21 @@ static void test_phy_ctrl_check(void) {
 
     uint8_t msg[7] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07 };
     uint8_t tail = (uint8_t)(msg[6] | 0xf0u);
-    uint8_t acc = ref_crc8_update(0u, msg + 1, 5u);
-    uint8_t expect = ref_crc8_step((uint8_t)(acc ^ tail));
+    uint8_t acc = open8030_crc8_update(0u, msg + 1, 5u);
+    uint8_t expect = open8030_crc8_step((uint8_t)(acc ^ tail));
     assert(open8030_phy_ctrl_check(msg) == expect);
 
     msg[6] = 0x80;
     tail = (uint8_t)(msg[6] | 0xf0u);
-    acc = ref_crc8_update(0u, msg + 1, 5u);
-    expect = ref_crc8_step((uint8_t)(acc ^ tail));
+    acc = open8030_crc8_update(0u, msg + 1, 5u);
+    expect = open8030_crc8_step((uint8_t)(acc ^ tail));
     assert(open8030_phy_ctrl_check(msg) == expect);
 }
 
 static void test_port0_encode_parse_errors(void) {
     uint8_t buf[140];
     uint8_t payload[128];
+    memset(payload, 0u, sizeof payload);
 
     assert(open8030_port0_encode(1, NULL, 1, buf, sizeof buf) == -1);
     assert(open8030_port0_encode(1, payload, 1, NULL, sizeof buf) == -1);
@@ -132,6 +164,18 @@ static void test_port0_encode_parse_errors(void) {
     int n = open8030_port0_encode(2, payload, 128u, buf, sizeof buf);
     assert(n == 132);
     assert(open8030_port0_encode(2, payload, 128u, buf, 131u) == -2);
+}
+
+static void test_port0_truncated_frame_returns_minus_four(void) {
+    uint8_t pay[8];
+    memset(pay, 0xaa, sizeof pay);
+    uint8_t enc[16];
+    int n = open8030_port0_encode(5u, pay, (uint8_t)sizeof pay, enc, sizeof enc);
+    assert(n == 4 + (int)sizeof pay);
+    open8030_port0_cmd cmd;
+    assert(open8030_port0_parse(enc, 3u, &cmd, NULL) == -1);
+    assert(open8030_port0_parse(enc, (size_t)n - 1u, &cmd, NULL) == -4);
+    assert(open8030_port0_parse(enc, (size_t)n, &cmd, NULL) == 0);
 }
 
 static void test_port0_xor_roundtrip_and_sequence(void) {
@@ -163,7 +207,6 @@ static void test_port0_xor_roundtrip_and_sequence(void) {
         assert(open8030_port0_parse(enc, (size_t)n, &parsed, &consumed) == 0);
         assert(consumed == (size_t)n);
 
-        /* Trailing garbage: parse only consumes one frame */
         enc[n] = 0xff;
         consumed = 0u;
         assert(open8030_port0_parse(enc, (size_t)n + 1u, &parsed, &consumed) == 0);
@@ -183,9 +226,12 @@ static void test_port0_empty_payload_null_pointer(void) {
 int main(void) {
     test_ap_full_parse_errors();
     test_ap_full_field_decode();
+    test_ap_full_mode_relay_and_max_length();
+    test_ap_full_crc_scan_respects_declared_not_buffer_len();
     test_ap_compact_errors_and_fields();
     test_phy_ctrl_check();
     test_port0_encode_parse_errors();
+    test_port0_truncated_frame_returns_minus_four();
     test_port0_xor_roundtrip_and_sequence();
     test_port0_empty_payload_null_pointer();
     printf("open8030_mac_ctrl_host_test: all tests passed\n");

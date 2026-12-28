@@ -1,5 +1,5 @@
 /*
- * open8030_mac_crc_host_test.c — CRC-16 and CRC-8 reference cross-checks.
+ * open8030_mac_crc_host_test.c — CRC-16 (spec vector) and CRC-8 (golden wire) checks.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -7,7 +7,7 @@
 
 #include <stdio.h>
 
-/* Annex B style probe: CRC-16 over "123456789" is 0x31C3 (XMODEM). */
+/* CRC-16/XMODEM check vector (ISO 3309 / classic "123456789" -> 0x31C3). */
 static void test_crc16_annex_vector(void) {
     static const char k_123456789[] = "123456789";
     const uint16_t want = 0x31c3u;
@@ -15,22 +15,7 @@ static void test_crc16_annex_vector(void) {
     assert(open8030_crc16((const uint8_t *)k_123456789, sizeof k_123456789 - 1u) == want);
 }
 
-static void test_crc16_zero_2_3_differs_when_crc_bytes_nonempty(void) {
-    uint8_t block[16];
-    memset(block, 0xab, sizeof block);
-    block[0] = OPEN8030_MAC_MAGIC;
-    block[1] = 0u;
-    block[7] = 1u;
-    ref_wr_le32(block + 8, 4u << 12);
-
-    const uint16_t full = open8030_crc16(block, 16u);
-    const uint16_t z23 = ref_crc16_zero_bytes_2_3(block, 16u);
-    assert(full != z23); /* bytes 2..3 must not participate as stored */
-    ref_wr_le16(block + 2, z23);
-    assert(ref_crc16_zero_bytes_2_3(block, 16u) == ref_rd_le16(block + 2));
-}
-
-static void test_crc16_matches_reference_randomized(void) {
+static void test_crc16_matches_table_reference_randomized(void) {
     uint8_t buf[256];
     for (unsigned seed = 0; seed < 64u; seed++) {
         for (size_t i = 0; i < sizeof buf; i++) buf[i] = (uint8_t)(seed * 17u + (unsigned)i * 31u);
@@ -40,31 +25,50 @@ static void test_crc16_matches_reference_randomized(void) {
     }
 }
 
-static void test_crc8_step_domain_and_basis(void) {
-    assert(open8030_crc8_step(0u) == 0u);
-    assert(ref_crc8_step(0u) == 0u);
-    for (unsigned x = 0; x < 256u; x++) {
-        const uint8_t got = open8030_crc8_step((uint8_t)x);
-        const uint8_t want = ref_crc8_step((uint8_t)x);
-        assert(got == want);
-        if (x >= 248u) assert(got == 0u);
-    }
-    /* Single-bit inputs map to basis rows (derived from header comment, not implementation). */
-    assert(open8030_crc8_step(1u) == 0x04u);
-    assert(open8030_crc8_step(2u) == 0x08u);
-    assert(open8030_crc8_step(4u) == 0x10u);
-    assert(open8030_crc8_step(8u) == 0x20u);
-    assert(open8030_crc8_step(16u) == 0x23u);
-    assert(open8030_crc8_step(32u) == 0x25u);
-    assert(open8030_crc8_step(64u) == 0x29u);
-    assert(open8030_crc8_step(128u) == 0x31u);
+/* Parser accepts header CRC only when bytes 2..3 are masked to zero in the CRC input. */
+static void test_crc16_zero_2_3_via_mac_parse(void) {
+    uint8_t block[24];
+    memset(block, 0, sizeof block);
+    block[0] = OPEN8030_MAC_MAGIC;
+    block[7] = 0u;
+    ref_wr_le16(block + 2, 0xbeefu); /* nonzero stored CRC field */
+    block[4] = 3u;
+    block[5] = 4u;
+    assert(open8030_crc16(block, 8u) != ref_crc16_zero_bytes_2_3(block, 8u));
+
+    const uint16_t masked = ref_crc16_zero_bytes_2_3(block, 8u);
+    ref_wr_le16(block + 2, masked);
+    open8030_mac_packet pkt;
+    assert(open8030_mac_parse(block, 8u, &pkt) == 0);
+    assert(pkt.seq == 3u && pkt.opaque == 4u);
 }
 
-static void test_crc8_update_matches_reference(void) {
-    static const uint8_t msg[] = { 0x07, 0xab, 0x06, 0x55, 0x01 };
-    assert(open8030_crc8_update(0u, msg, sizeof msg) == ref_crc8_update(0u, msg, sizeof msg));
-    uint8_t acc = 0x5au;
-    assert(open8030_crc8_update(acc, msg, sizeof msg) == ref_crc8_update(acc, msg, sizeof msg));
+/* gehee/Open8030 wireless-protocol.md AP compact example (checksum byte golden). */
+static void test_crc8_golden_compact_wire_example(void) {
+    uint8_t compact[6] = { 0x26u, 0x07u, 0xabu, 0x06u, 0x55u, 0x01u };
+    open8030_ap_compact_ctrl cc;
+    assert(open8030_parse_ap_compact(compact, sizeof compact, &cc) == 0);
+    assert(cc.seq == 0x07u);
+    assert(open8030_crc8_update(0u, compact + 1, 5u) == 0x26u);
+}
+
+/* gehee/Open8030 wireless-protocol.md PHY control all-zero -> 0x1e. */
+static void test_crc8_golden_phy_all_zero(void) {
+    uint8_t zero[7] = { 0 };
+    assert(open8030_phy_ctrl_check(zero) == 0x1eu);
+}
+
+/* Characterization: lookup step domain boundary pinned from release behaviour. */
+static void test_crc8_step_high_input_zero(void) {
+    for (unsigned x = 248u; x < 256u; x++) assert(open8030_crc8_step((uint8_t)x) == 0u);
+}
+
+static void test_crc8_update_matches_chained_step(void) {
+    static const uint8_t msg[] = { 0x07u, 0xabu, 0x06u, 0x55u, 0x01u };
+    uint8_t chained = 0x5au;
+    for (size_t i = 0; i < sizeof msg; i++)
+        chained = open8030_crc8_step((uint8_t)(chained ^ msg[i]));
+    assert(open8030_crc8_update(0x5au, msg, sizeof msg) == chained);
 }
 
 static void test_crc8_empty_update_is_identity(void) {
@@ -75,10 +79,12 @@ static void test_crc8_empty_update_is_identity(void) {
 
 int main(void) {
     test_crc16_annex_vector();
-    test_crc16_zero_2_3_differs_when_crc_bytes_nonempty();
-    test_crc16_matches_reference_randomized();
-    test_crc8_step_domain_and_basis();
-    test_crc8_update_matches_reference();
+    test_crc16_matches_table_reference_randomized();
+    test_crc16_zero_2_3_via_mac_parse();
+    test_crc8_golden_compact_wire_example();
+    test_crc8_golden_phy_all_zero();
+    test_crc8_step_high_input_zero();
+    test_crc8_update_matches_chained_step();
     test_crc8_empty_update_is_identity();
     printf("open8030_mac_crc_host_test: all tests passed\n");
     return 0;

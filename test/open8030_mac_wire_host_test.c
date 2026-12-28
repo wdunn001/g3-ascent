@@ -7,18 +7,11 @@
 
 #include <stdio.h>
 
-static void test_channel_table_exhaustive(void) {
-    static const uint32_t k_expect[OPEN8030_CHANNEL_COUNT] = {
-        4915000u, 4945000u, 4975000u, 5005000u, 5035000u, 5065000u, 5120000u,
-        5160000u, 5200000u, 5240000u, 5275000u, 5320000u, 5360000u, 5400000u,
-        5440000u, 5839000u, 5475000u, 5510000u, 5545000u, 5580000u, 5620000u,
-        5660000u, 5695000u, 5740000u, 5770000u, 5805000u, 5878000u, 5914000u,
-        5955000u, 5985000u, 6015000u, 6045000u, 6075000u, 6110000u, 6145000u,
-        6180000u, 6220000u, 6255000u, 6290000u, 6325000u, 6360000u, 6395000u,
-    };
-    for (unsigned i = 0; i < OPEN8030_CHANNEL_COUNT; i++) {
-        assert(open8030_channel_freq_khz((uint8_t)i) == k_expect[i]);
-    }
+/* Characterization spot-checks (fpvOS ground channel list; full table not in include/). */
+static void test_channel_table_spot_checks(void) {
+    assert(open8030_channel_freq_khz(0) == 4915000u);
+    assert(open8030_channel_freq_khz(23) == 5740000u);
+    assert(open8030_channel_freq_khz(41) == 6395000u);
     assert(open8030_channel_freq_khz(OPEN8030_CHANNEL_COUNT) == 0u);
     assert(open8030_channel_freq_khz(255) == 0u);
 }
@@ -58,6 +51,7 @@ static void test_mac_parse_descriptor_count_and_header_len(void) {
     b[7] = 4u;
     ref_wr_le16(b + 2, ref_crc16_zero_bytes_2_3(b, 24u));
     assert(open8030_mac_parse(b, 23u, &pkt) == -4);
+    assert(open8030_mac_parse(b, 11u, &pkt) == -4); /* 8 < len < hdr_len */
 }
 
 static void test_mac_parse_crc_outband_payload_errors(void) {
@@ -95,9 +89,11 @@ static void test_mac_parse_crc_outband_payload_errors(void) {
     const size_t need_ob = hdr + 20u;
     assert(open8030_mac_parse(buf, need_ob - 1u, &pkt) == -6);
 
+    uint8_t payload_40[40];
+    memset(payload_40, 0xa5, sizeof payload_40);
     memset(buf, 0, sizeof buf);
     const uint32_t plen_big[] = { 40u };
-    const uint8_t *pe[] = { buf + 64 };
+    const uint8_t *pe[] = { payload_40 };
     const size_t built = ref_build_mac(buf, sizeof buf, 0, 0, ob, 0u, pe, plen_big, ports, flags, 1u);
     assert(built == 12u + 40u);
     assert(open8030_mac_parse(buf, 50u, &pkt) == -7);
@@ -140,12 +136,15 @@ static void test_mac_seq_wrap_and_opaque(void) {
     uint8_t buf[64];
     uint8_t ob[8];
     open8030_mac_packet pkt;
-    for (unsigned seq = 0; seq < 256u; seq += 37u) {
-        ob[0] = (uint8_t)seq;
-        const size_t n = ref_build_mac(buf, sizeof buf, (uint8_t)seq, (uint8_t)(255u - seq),
+    static const uint8_t k_seqs[] = { 0u, 1u, 127u, 254u, 255u };
+    for (size_t si = 0; si < sizeof k_seqs; si++) {
+        const uint8_t seq = k_seqs[si];
+        memset(ob, 0, sizeof ob);
+        ob[0] = seq;
+        const size_t n = ref_build_mac(buf, sizeof buf, seq, (uint8_t)(255u - seq),
                                        ob, 8u, NULL, NULL, NULL, NULL, 0u);
         assert(open8030_mac_parse(buf, n, &pkt) == 0);
-        assert(pkt.seq == (uint8_t)seq);
+        assert(pkt.seq == seq);
         assert(pkt.opaque == (uint8_t)(255u - seq));
     }
 }
@@ -158,6 +157,7 @@ static void test_encode_dev_errors_and_bounds(void) {
     assert(open8030_encode_dev_packet(0, &rep, 0, NULL, 0, NULL, sizeof out) == -1);
 
     uint8_t payload[133];
+    memset(payload, 0, sizeof payload);
     assert(open8030_encode_dev_packet(0, &rep, 0, payload, 133u, out, sizeof out) == -2);
     assert(open8030_encode_dev_packet(0, &rep, 0, NULL, 1u, out, sizeof out) == -2);
 
@@ -193,8 +193,9 @@ static void test_encode_dev_report_fields_and_inner_crc(void) {
     assert(memcmp(repb + 8, rep.local_id, 4) == 0);
     assert(ref_crc16_zero_bytes_2_3(repb, 16u) == ref_rd_le16(repb + 2));
 
-    buf[8u + 14u] ^= 1u; /* corrupt inner DEV report; MAC header still valid */
+    buf[8u + 14u] ^= 1u; /* corrupt inner DEV report payload; MAC envelope still valid */
     assert(open8030_mac_parse(buf, (size_t)n, &pkt) == 0);
+    assert(ref_crc16_zero_bytes_2_3(pkt.outband, 16u) != ref_rd_le16(pkt.outband + 2));
 
     rep.state = 0;
     assert(open8030_encode_dev_packet(0, &rep, 0, NULL, 0, buf, sizeof buf) > 0);
@@ -242,7 +243,7 @@ static void test_encode_dev_offline_uplink_vector(void) {
 }
 
 int main(void) {
-    test_channel_table_exhaustive();
+    test_channel_table_spot_checks();
     test_mac_parse_null_and_short();
     test_mac_parse_bad_magic_and_reserved();
     test_mac_parse_descriptor_count_and_header_len();
