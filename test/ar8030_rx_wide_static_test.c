@@ -59,8 +59,13 @@ static void test_interleaver_word_counts(void) {
             const int mcs = ar8030_rates_wide[r];
             const unsigned held = held_for_mcs(mcs);
             const int words = ar8030_interleaver_wide(mhz, mcs, map);
-            if (mcs == -1 && mhz >= 20) {
-                assert(words == ar8030_interleaver_wide(10, 0, map));
+            if (mcs == -1) {
+                /* MCS -1: 5 MHz MCS-0 order at 10 MHz; at 20/40, same layout as 10 MHz MCS 0 (ldpc.c). */
+                if (mhz >= 20) assert(words == ar8030_interleaver_wide(10, 0, map));
+                else {
+                    static uint16_t narrow[2 * AR8030_LDPC_N];
+                    assert(words == ar8030_interleaver(0, narrow));
+                }
                 continue;
             }
             assert(words == (int)(4u * more * held));
