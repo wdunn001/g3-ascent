@@ -49,11 +49,12 @@ static void test_type5_fields(void) {
     assert(ar8030_osd_push(&p, rep, sizeof rep) == 0);
     assert(p.air.dbm > before && p.air.dbm < 22.5f);
 
-    /* len < 30: status bits unknown */
+    /* declared len >= 34 but fewer than 36 bytes in the buffer: status at i+35 not present */
     ar8030_osd_parser shorty;
     ar8030_osd_init(&shorty);
-    test_fe_a5_hdr(rep, 5u, 29u, 5u);
-    assert(ar8030_osd_push(&shorty, rep, 7u + 29u) == 0);
+    test_fe_a5_hdr(rep, 5u, 34u, 5u);
+    rep[35] = 0xffu;
+    assert(ar8030_osd_push(&shorty, rep, 35u) == 0);
     assert(shorty.air.count == 1u);
     assert(shorty.air.low_power == -1 && shorty.air.encoder == -1 && shorty.air.paused == -1 && shorty.air.camera_off == -1);
 
