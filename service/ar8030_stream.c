@@ -239,10 +239,10 @@ static void handle_record(ar8030_video_stream *s, const uint8_t *rec) {
     /* After the payload: its first unit may just have flushed the previous picture. */
     if (sliced) {
         if (!dup_slice) s->slice_mask |= 1u << idx;
-        if (sl & AR8030_SLICE_LAST) {
-            s->slices_n = (uint8_t)(idx + 1u);
-            if (au_complete(s)) flush_au(s); /* nothing more to wait for */
-        }
+        if (sl & AR8030_SLICE_LAST) s->slices_n = (uint8_t)(idx + 1u);
+        /* A re-ordered stream may deliver LAST before earlier slices. Once we know the
+         * total slice count and all bits are present, close the picture immediately. */
+        if (s->slices_n && au_complete(s)) flush_au(s);
     }
 }
 

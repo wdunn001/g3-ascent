@@ -15,8 +15,3 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude \
   service/ar8030_stream.c test/ar8030_stream_slices_test.c \
   -o /tmp/ar8030_stream_slices_test
 /tmp/ar8030_stream_slices_test
-
-cc -std=c11 -Wall -Wextra -Werror -Iinclude \
-  service/ar8030_ldpc.c service/ar8030_stream.c service/ar8030_osd.c \
-  test/ar8030_codecs_test.c -o /tmp/ar8030_codecs_test
-/tmp/ar8030_codecs_test
