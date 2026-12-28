@@ -113,7 +113,7 @@ static void test_bend_contract(void) {
     b[FPVOS_BEND_UP] = 2;
     b[FPVOS_BEND_UP_SUMS] = 1;
     b[FPVOS_BEND_LIMIT] = (uint32_t)(1 << 16) | 0xffffu;
-    const int16_t was_i = v[100].i;
+    int16_t was_i = v[100].i;
     ar8030_burst_bend(v, 5, b);
     CHECK(v[100].i != was_i || v[100].q != 0);
     b[FPVOS_BEND_HOW] = 0;
