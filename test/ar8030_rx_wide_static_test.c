@@ -137,9 +137,11 @@ static void test_tones_wide_vs_oracle(void) {
 /* Invalid mhz must not touch output buffers (regression for NULL width deref). */
 static void test_tones_wide_invalid_mhz(void) {
     static uint16_t pilots[4];
+    static uint16_t saved[4];
     memset(pilots, 0xa5, sizeof pilots);
+    memcpy(saved, pilots, sizeof pilots);
     ar8030_tones_wide(5, pilots, NULL, NULL, NULL, NULL);
-    assert(pilots[0] == 0xa5u && pilots[1] == 0xa5u);
+    assert(memcmp(pilots, saved, sizeof pilots) == 0);
 }
 
 static void test_tones_wide_places(void) {
