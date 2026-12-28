@@ -82,14 +82,23 @@ static void test_burst_cell_invariants(void) {
 }
 
 static void test_sym0_row(void) {
+    uint8_t u[FPVOS_BURST_PERIOD], v[FPVOS_BURST_PERIOD];
     uint32_t row[AR8030_BURST_TONES];
+    fpvos_burst_seq(u, v);
     for (int m = 1; m <= 4; m *= 2) {
         const int n = ar8030_burst_sym0_row(m, 0, row);
         CHECK(n == m * FPVOS_BURST_TONES);
+        int active = 0;
         for (int i = 0; i < n; i++) {
+            const int sign = fpvos_burst_sym0(u, v, m, 0, i);
             const int16_t re = (int16_t)(row[i] & 0xffffu), im = (int16_t)(row[i] >> 16);
-            CHECK(re == 0 && im == 0);
+            if (!sign) CHECK(re == 0 && im == 0);
+            else {
+                CHECK(re == (int16_t)(sign * FPVOS_BURST_SYM0_RE) && im == (int16_t)(sign * FPVOS_BURST_SYM0_IM));
+                active++;
+            }
         }
+        CHECK(active == 216 * m);
         CHECK(ar8030_burst_sym0_row(m, FPVOS_BURST_ID_BUILT, row) == n);
     }
 }
