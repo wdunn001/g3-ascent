@@ -227,8 +227,9 @@ int ar8030_osd_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
             p->air.p864 = d[i + 7u] == 'K' && d[i + 8u] == 'A' && (d[i + 10u] & 0x40u);
             p->air.versions++;
             i += 7u + len;
-        } else if (type == 2u && i + 7u + len <= n) {
-            for (size_t k = 0u; k < len; k++) fresh |= msp_feed_byte(p, d[i + 7u + k]);
+        } else if (type == 2u && len && i + 7u + len <= n) {
+            /* the length counts the type byte: one byte more would put a 0 into every screen longer than one message */
+            for (size_t k = 0u; k + 1u < len; k++) fresh |= msp_feed_byte(p, d[i + 7u + k]);
             i += 7u + len;
         } else {
             i += 2u;

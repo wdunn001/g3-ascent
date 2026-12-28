@@ -159,7 +159,51 @@ static void test_link(void) {
     rmdir(root);
 }
 
+/* As the air unit sends the flight controller's bytes: at most 172 a message, after the type byte, which the length counts; then a 0 and the
+ * checksum. A screen runs on into the next message. (Found and fixed first by apoorv1in, tinkerglass-mod-fpvos 5ac427f; the test follows his.) */
+static void air_say(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
+    for (size_t at = 0; at < n;) {
+        uint8_t m[7 + 172 + 5] = { 0xfe, 0xa5, 0, 0, 0, 0, 2 };
+        const size_t k = n - at < 172u ? n - at : 172u, len = k + 1u;
+        m[4] = (uint8_t)(len << 4), m[5] = (uint8_t)(len >> 4);
+        memcpy(m + 7, d + at, k);
+        memset(m + 8 + k, 0x5a, 4);
+        (void)ar8030_osd_push(p, m, 11u + len);
+        at += k;
+    }
+}
+
+static uint8_t dvb_s2(const uint8_t *d, size_t n) {
+    uint8_t c = 0;
+    while (n--) {
+        c ^= *d++;
+        for (int b = 0; b < 8; b++) c = (uint8_t)(c & 0x80u ? (c << 1) ^ 0xd5 : c << 1);
+    }
+    return c;
+}
+
+static void test_long_screen(void) {
+    static ar8030_osd_parser p;
+    static uint8_t m[8 + 3 + 18 * 24 + 1];
+    ar8030_osd_init(&p);
+    size_t n = 8u;
+    m[0] = '$', m[1] = 'X', m[2] = '>', m[3] = 0, m[4] = 182, m[5] = 0;
+    m[n++] = 0x35, m[n++] = 1, m[n++] = 0;
+    for (int r = 0; r < 18; r++) {
+        m[n++] = 24, m[n++] = (uint8_t)r, m[n++] = 3, m[n++] = 0;
+        memset(m + n, 'A' + r, 20);
+        n += 20;
+    }
+    m[6] = (uint8_t)(n - 8u), m[7] = (uint8_t)((n - 8u) >> 8);
+    m[n] = dvb_s2(m + 3, n - 3u);
+    n++;
+    for (int i = 0; i < 2; i++) air_say(&p, m, n);
+    assert(p.screen.count == 2);
+    assert(p.screen.cell[0][3] == 'A' && p.screen.cell[17][22] == 'R' && !p.screen.cell[17][23]);
+}
+
 int main(void) {
+    test_long_screen();
     test_feed();
     test_link();
     printf("fpvos_osd_test: ok\n");
