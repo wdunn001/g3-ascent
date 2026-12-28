@@ -64,15 +64,17 @@ void ar8030_tones_wide(int mhz, uint16_t *pilots, int8_t *signs, uint16_t *data,
             if (t == 0) continue;
             if ((t + 864) % 9 == (8 + 3 * p) % 9) {
                 if ((t + 864) % 2 == parity && np < w->pilots) {
-                    pilots[s * w->pilots + np] = (uint16_t)(t + w->mid);
-                    signs[s * w->pilots + np++] = a[(phi + start + m) % PERIOD] ? 1 : -1;
+                    if (pilots) pilots[s * w->pilots + np] = (uint16_t)(t + w->mid);
+                    if (signs) signs[s * w->pilots + np] = a[(phi + start + m) % PERIOD] ? 1 : -1;
+                    np++;
                 }
                 m++;
-            } else {
+            } else if (data || in_phase || quadrature) {
                 const uint8_t q = b[(t - s - before + PERIOD) % PERIOD];
-                data[s * w->data + nd] = (uint16_t)(t + w->mid);
-                quadrature[s * w->data + nd] = q;
-                in_phase[s * w->data + nd++] = q ^ (uint8_t)(s % 2 == 0);
+                if (data) data[s * w->data + nd] = (uint16_t)(t + w->mid);
+                if (quadrature) quadrature[s * w->data + nd] = q;
+                if (in_phase) in_phase[s * w->data + nd] = q ^ (uint8_t)(s % 2 == 0);
+                nd++;
             }
         }
     }
