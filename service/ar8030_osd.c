@@ -141,6 +141,7 @@ static void info_read(ar8030_osd_parser *p, size_t body) {
                 a->strips = (uint8_t)(v[2] - '0');
             }
         } else if ((v = value_of(l, e, "camlock"))) {
+            a->camlock = 0.0f;
             float part = 1.0f;
             int point = 0;
             for (; v < e && (*v == '.' || (*v >= '0' && *v <= '9')); v++) {
