@@ -26,8 +26,8 @@ static void test_tone_map_involution(void) {
 }
 
 static void test_shift_tone_via_equalize(void) {
-    uint16_t pilots[AR8030_WIDE_PILOTS];
-    int8_t signs[AR8030_WIDE_PILOTS];
+    uint16_t pilots[AR8030_DL_DATA_SYMBOLS * AR8030_WIDE_PILOTS];
+    int8_t signs[AR8030_DL_DATA_SYMBOLS * AR8030_WIDE_PILOTS];
     ar8030_gen_pilots_5m(pilots, signs, NULL);
     for (int j = 0; j < AR8030_WIDE_PILOTS; j++)
         signs[j] = 1;

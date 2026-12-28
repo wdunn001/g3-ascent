@@ -94,33 +94,42 @@ static void test_extract_guards(void) {
 }
 
 static void test_pilot_wide_guards(void) {
-    ar8030_cf sym[AR8030_TONES_5M];
-    ar8030_cf y[AR8030_TONES_5M];
-    const ar8030_cf *ants[1] = { sym };
-    uint16_t pilots[AR8030_WIDE_PILOTS];
-    int8_t signs[AR8030_WIDE_PILOTS];
+    uint16_t pilots1[AR8030_WIDE_PILOTS];
+    int8_t signs1[AR8030_WIDE_PILOTS];
+    ar8030_cf sym1[AR8030_TONES_5M];
+    ar8030_cf y1[AR8030_TONES_5M];
+    const ar8030_cf *ants1[1] = { sym1 };
     for (int j = 0; j < AR8030_WIDE_PILOTS; j++) {
-        pilots[j] = (uint16_t)(215 + 2 * j);
-        signs[j] = 1;
+        pilots1[j] = (uint16_t)(215 + 2 * j);
+        signs1[j] = 1;
     }
+    memset(sym1, 0, sizeof sym1);
+    ar8030_pilot_equalize_symbol_5m(NULL, 1, pilots1, signs1, 0, y1);
+    ar8030_pilot_equalize_symbol_5m(ants1, 0, pilots1, signs1, 0, y1);
+    ar8030_pilot_equalize_symbol_5m(ants1, 5, pilots1, signs1, 0, y1);
+
+    uint16_t pilots[AR8030_DL_DATA_SYMBOLS * AR8030_WIDE_PILOTS];
+    int8_t signs[AR8030_DL_DATA_SYMBOLS * AR8030_WIDE_PILOTS];
+    uint16_t data[AR8030_DL_DATA_SYMBOLS * AR8030_WIDE_DATA_TONES];
+    ar8030_cf sym[AR8030_DL_SYMBOLS * AR8030_TONES_5M];
+    ar8030_cf y_out[AR8030_DL_SYMBOLS * AR8030_TONES_5M];
+    const ar8030_cf *ants[1] = { sym };
+    float noise[AR8030_MAX_ANT];
     memset(sym, 0, sizeof sym);
-    ar8030_pilot_equalize_symbol_5m(NULL, 1, pilots, signs, 0, y);
-    ar8030_pilot_equalize_symbol_5m(ants, 0, pilots, signs, 0, y);
-    ar8030_pilot_equalize_symbol_5m(ants, 5, pilots, signs, 0, y);
+    memset(noise, 0, sizeof noise);
+    noise[0] = 1.0f;
+    ar8030_gen_pilots_5m(pilots, signs, data);
 
     EXPECT_NEAR(ar8030_find_pilot_lock_5m(NULL, 10, pilots, signs, 0, NULL), 0.0f, 0.0f);
     EXPECT_NEAR(ar8030_find_pilot_lock_5m(sym, 6, pilots, signs, 0, NULL), 0.0f, 0.0f);
     EXPECT_NEAR(ar8030_pilot_score_5m(NULL, 10, pilots, signs, 0, 0), 0.0f, 0.0f);
 
-    ar8030_mrc_equalize_5m(NULL, (float[]){ 1.0f }, 1, sym, NULL);
-    ar8030_mrc_equalize_5m(ants, NULL, 1, sym, NULL);
-    ar8030_mrc_equalize_5m(ants, (float[]){ 1.0f }, 0, sym, NULL);
+    ar8030_mrc_equalize_5m(NULL, noise, 1, y_out, NULL);
+    ar8030_mrc_equalize_5m(ants, NULL, 1, y_out, NULL);
+    ar8030_mrc_equalize_5m(ants, noise, 0, y_out, NULL);
 
-    ar8030_cf block[AR8030_DL_SYMBOLS * AR8030_TONES_5M];
-    uint16_t data[AR8030_DL_DATA_SYMBOLS * AR8030_WIDE_DATA_TONES];
-    ar8030_gen_pilots_5m(pilots, signs, data);
-    ar8030_demod_wide_5m(block, NULL, data, pilots, signs, 3, NULL, NULL, NULL);
-    ar8030_demod_wide_5m(block, NULL, data, pilots, signs, 2, NULL, NULL, NULL);
+    ar8030_demod_wide_5m(y_out, NULL, data, pilots, signs, 3, NULL, NULL, NULL);
+    ar8030_demod_wide_5m(y_out, NULL, data, pilots, signs, 2, NULL, NULL, NULL);
 }
 
 static void test_ldpc_map_guards(void) {
