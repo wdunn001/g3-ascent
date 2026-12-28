@@ -86,9 +86,14 @@ static int au_complete(const ar8030_video_stream *s) {
     return s->slices_n != 0u && s->slice_mask == (uint32_t)((1ull << s->slices_n) - 1u); /* up to 32 */
 }
 
+/* More slice records may still arrive for this picture; do not end the AU yet. */
+static int slice_reassembly_pending(const ar8030_video_stream *s) {
+    return s->slice_mask != 0u && !au_complete(s);
+}
+
 static void flush_au(ar8030_video_stream *s) {
     if (s->has_slice) {
-        if (!au_complete(s)) s->hurt = 1u;
+        if (!au_complete(s) && s->slices_n != 0u) s->hurt = 1u;
         /* Prefer to start on an intact keyframe. After AR8030_KEYS_WAIT damaged ones take the next that has
          * its parameter sets: intra refresh fills in what it lacks. */
         if (s->is_key) {
@@ -116,7 +121,8 @@ static void handle_unit(ar8030_video_stream *s, const uint8_t *u, size_t len) {
     int type = (u[0] >> 1) & 0x3f;
     int is_slice = type < 32;
     int is_first = is_slice && ((u[2] & 0x80u) != 0u);
-    if (is_first || (type >= 32 && type <= 35) || type == 39) flush_au(s);
+    if ((is_first || (type >= 32 && type <= 35) || type == 39) && !slice_reassembly_pending(s))
+        flush_au(s);
     if (type == 40) return; /* behind the last slice: an Ascent's camera IMU samples, about 20 a picture. No part of the picture, and nothing here reads them */
 
     static const uint8_t k_start[4] = { 0u, 0u, 0u, 1u };

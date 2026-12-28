@@ -57,7 +57,8 @@ static int test_two_slice_key_then_p(void) {
     push_record(&vs, wire, key_pay, kp, 1u, AR8030_SLICE_MORE | 0u);
     push_record(&vs, wire, p_pay, pp, 1u, AR8030_SLICE_LAST | 1u);
     CHECK(ctx.aus == 1 && ctx.keys == 1 && ctx.damaged == 0);
-    CHECK(vs.slices_n == 2u && vs.slice_mask == 3u);
+    /* flush_au clears reassembly once the access unit is delivered */
+    CHECK(vs.slices_n == 0u && vs.slice_mask == 0u);
 
     push_record(&vs, wire, p_pay, pp, 2u, AR8030_SLICE_MORE | 0u);
     push_record(&vs, wire, p_pay, pp, 2u, AR8030_SLICE_LAST | 1u);
@@ -79,7 +80,7 @@ static int test_reorder_slices(void) {
     /* Out of order: P last-slice (idx 1) before key first-slice (idx 0). */
     push_record(&vs, wire, p_pay, 11u, 5u, AR8030_SLICE_LAST | 1u);
     push_record(&vs, wire, s0, k0, 5u, AR8030_SLICE_MORE | 0u);
-    CHECK(ctx.aus == 1 && vs.slice_mask == 3u && vs.slices_n == 2u);
+    CHECK(ctx.aus == 1 && vs.slice_mask == 0u && vs.slices_n == 0u);
     ar8030_stream_free(&vs);
     return 0;
 }
