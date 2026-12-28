@@ -249,7 +249,8 @@ static void test_decode_llr_clamp_and_hard(void) {
     memset(info, 0, sizeof info);
     ar8030_ldpc_encode_word(info, cw);
     for (int i = 0; i < L; i++) {
-        llr[i] = cw[i] ? (int16_t)(-50000) : (int16_t)50000;
+        /* Stay within int16_t representation; decoder must clamp to +/-8000. */
+        llr[i] = cw[i] ? INT16_MIN : INT16_MAX;
     }
     assert(ar8030_ldpc_decode_word(llr, NULL, 4, dec, NULL) == 0);
     assert(!memcmp(dec, cw, sizeof cw));
