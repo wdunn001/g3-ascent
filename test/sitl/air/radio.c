@@ -43,6 +43,7 @@ const char air_radio_told;
 
 static struct { uint32_t address, value; } g_reg[1 << 14];
 static uint32_t *reg(uint32_t address) {
+    if (address >= BB && address < BB + 0x1000u) return (uint32_t *)(uintptr_t)(address & ~3u); /* (real memory: SET 100 writes there without asking) */
     uint32_t i = (address >> 2) * 2654435761u >> 18;
     while (g_reg[i].address && g_reg[i].address != address) i = (i + 1) & (sizeof g_reg / sizeof *g_reg - 1);
     g_reg[i].address = address;
@@ -336,12 +337,14 @@ void air_radio_start(void) {
     if (!mapped) {
         void *a = mmap((void *)0xe000b000u, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
         void *b = mmap((void *)0x200000u, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
-        if (a == MAP_FAILED || b == MAP_FAILED) abort();
+        void *c = mmap((void *)(uintptr_t)BB, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+        if (a == MAP_FAILED || b == MAP_FAILED || c == MAP_FAILED) abort();
         mapped = 1;
     }
     memset((void *)0x200000u, 0, 16384);
     memcpy((void *)0x200000u, k_config, sizeof k_config);
     memset(g_reg, 0, sizeof g_reg);
+    memset((void *)(uintptr_t)BB, 0, 4096);
     /* what a start of the chip leaves for the firmware to find */
     *reg(0x0a104080u) = 0x80000000u;
     *reg(0x0a1060c8u) = 0x80000000u;

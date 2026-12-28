@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -50,7 +51,7 @@ static int open_as(const char *path, int flags, mode_t mode) {
     char p[600];
     const int d = path[0] == '/' && ME->p.device ? ME->p.device(path) : 0;
     if (d < 0) return -1;
-    if (d) return mine(open("/dev/null", O_RDWR | O_CLOEXEC), 1);
+    if (d) return mine(open("/dev/null", O_RDWR | O_CLOEXEC), d);
     return mine(open(where(path, p), flags, mode), 0);
 }
 int sh_open(const char *path, int flags, ...) {
@@ -87,6 +88,18 @@ int sh_rename(const char *a, const char *b) { char p[600], q[600]; return rename
 ssize_t sh_readlink(const char *path, char *out, size_t cap) { char p[600]; return !strncmp(path, "/proc/self", 10) ? (errno = ENOENT, -1) : readlink(where(path, p), out, cap); }
 DIR *sh_opendir(const char *path) { char p[600]; return opendir(where(path, p)); }
 
+int sh_lstat(const char *path, struct stat *s) { char p[600]; return lstat(where(path, p), s); }
+int sh_mkstemp(char *path) {
+    char p[600];
+    if (where(path, p) == path) return mine(mkstemp(path), 0);
+    const int fd = mkstemp(p);
+    memcpy(path + strlen(path) - 6, p + strlen(p) - 6, 6);
+    return mine(fd, 0);
+}
+int sh_device(int fd) { return fd >= 0 && fd < FDS ? g_fd[fd].device : 0; }
+ssize_t sh_read(int fd, void *out, size_t n) { return sh_device(fd) && ME->p.read ? ME->p.read(fd, out, n) : read(fd, out, n); }
+ssize_t sh_write(int fd, const void *data, size_t n) { return sh_device(fd) && ME->p.write ? ME->p.write(fd, data, n) : write(fd, data, n); }
+
 int sh_ioctl(int fd, unsigned long what, ...) {
     va_list ap;
     va_start(ap, what);
@@ -109,6 +122,18 @@ int sh_poll(struct pollfd *p, nfds_t n, int ms) {
         if (r || (until >= 0 && sim_now() >= until)) return r;
         sim_sleep(SIM_MS);
     }
+}
+/* One device, to read from: what the air unit's encoder needs */
+int sh_select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *t) {
+    (void)w, (void)e;
+    const sim_t until = t ? sim_now() + (sim_t)t->tv_sec * SIM_S + t->tv_usec * SIM_US : -1;
+    for (int fd = 0; fd < n; fd++) if (FD_ISSET(fd, r)) {
+        if (!sh_device(fd) || !ME->p.poll) abort();
+        if (ME->p.poll(fd, POLLIN, until) > 0) return 1;
+        FD_CLR(fd, r);
+        return 0;
+    }
+    return 0;
 }
 
 /* ---- standard output ---- */
@@ -270,7 +295,11 @@ _Noreturn void sh_exit(int status) {
 _Noreturn void sh__exit(int status) { sh_exit(status); }
 int sh_fork(void) { errno = ENOSYS; return -1; }
 int sh_kill_(pid_t p, int sig) { (void)p, (void)sig; return 0; }
-int sh_system(const char *what) { (void)what; return -1; }
+int sh_system(const char *what) { return ME->p.system ? ME->p.system(what) : -1; }
+void *sh_dlsym(void *lib, const char *name) { (void)lib; return ME->p.symbol ? ME->p.symbol(name) : NULL; }
+int sh_prctl(int what, ...) { (void)what; return 0; }
+long sh_syscall(long what, ...) { (void)what; return 0; }
+int sh_socket(int a, int b, int c) { (void)a, (void)b, (void)c; errno = EACCES; return -1; } /* no network */
 pid_t sh_waitpid(pid_t p, int *s, int o) { (void)p, (void)s, (void)o; errno = ECHILD; return -1; }
 void *sh_signal(int sig, void *fn) { (void)sig, (void)fn; return NULL; }
 int sh_sigaction(int sig, const void *a, void *b) { (void)sig, (void)a, (void)b; return 0; }

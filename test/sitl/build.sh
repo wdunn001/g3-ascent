@@ -77,6 +77,22 @@ for f in "${HOST[@]}"; do
     # (gog/host.c has the two that go to the boot loader of the real thing)
     cc_to "host/$f.o" "service/$f.c" "${GOG[@]}" -I"$TG/device/sdk" -D__ANDROID__=1 $([ $f = s2_loader ] && echo -Ds2_radio_load_volatile=real_load -Ds2_radio_stock=real_stock)
 done
+# ---- the air unit's Linux: kestrel-air, all of it but its camera, which camera.c is in place of ----
+KA=$SRC/kestrel-air
+# (_Static_assert: the vendor's structures, whose sizes are those of a 32-bit machine. __thread: a thread here is not one of libc's)
+AH=(-std=gnu11 -w -D'_Static_assert(...)=' -DKA_VERSION='"sitl"' -Itest/sitl/air/ka -I"$KA/src" -I"$KA/protocol")
+KO=()
+for f in $(cd "$KA/src" && ls main.c */*.c backends/hisilicon/platform.c); do
+    case $f in camera/pipeline.c | camera/image.c) continue ;; esac
+    c=$KA/src/$f
+    if [ "$f" = radio/client.c ]; then sed 's/static __thread //' "$c" > "$OUT/o/ka_client.c"; c=$OUT/o/ka_client.c; fi
+    cc_to "ka/${f//\//_}.o" "$c" "${AH[@]}"
+    KO+=("$OUT/o/ka/${f//\//_}.o")
+done
+cc_to ka/sitl_camera.o test/sitl/air/camera.c "${AH[@]}" -O3
+cc_to ka/sitl_bus.o test/sitl/air/bus.c "${MOD[@]}" "${WARN[@]}" -Itest/sitl/air/ka
+cc_to air_unit.o test/sitl/air/unit.c "${MOD[@]}" "${WARN[@]}"
+KO+=("$OUT"/o/ka/sitl_{camera,bus}.o)
 done_cc
 side gog_bridge gog_bridge_main "$OUT/o/gog/ap_fpvos.o"
 # What posix.c has in place of libc's
@@ -84,10 +100,12 @@ SH=(open close fopen fclose access stat unlink remove mkdir rename readlink open
     usleep sleep nanosleep clock_nanosleep pthread_create pthread_join pthread_detach pthread_self pthread_setname_np pthread_setschedparam pthread_sigmask
     pthread_mutex_init pthread_mutex_destroy pthread_mutex_lock pthread_mutex_trylock pthread_mutex_unlock pthread_cond_init pthread_cond_destroy
     pthread_cond_signal pthread_cond_broadcast pthread_cond_wait pthread_cond_timedwait sched_setscheduler setpriority sched_setaffinity
-    getenv exit fork system waitpid signal sigaction)
+    getenv exit fork system waitpid signal sigaction read write lstat mkstemp select prctl syscall dlsym socket)
 SHR="kill=sh_kill_ _exit=sh__exit"; for f in "${SH[@]}"; do SHR+=" $f=sh_$f"; done
 HO=("${HOST[@]/#/$OUT/o/host/}"); HO=("${HO[@]/%/.o}")
 SIDE_RENAME="$SHR stdout=sh_goggle_out stderr=sh_goggle_err main=fpvos_view_main g_stop=gog_g_stop" side gog_host "fpvos_view_main fpvos_radio_claim gog_g_stop" "${HO[@]}" "${L[@]}"
+SIDE_RENAME="$SHR stdout=sh_air_out stderr=sh_air_err main=kestrel_air_main mmap=air_mmap munmap=air_munmap" \
+    side air_host "kestrel_air_main cam_ready bus_lost" "${KO[@]}"
 
-ALL=("${CORE[@]}" "$OUT"/o/chan.o "$OUT"/o/posix.o "$OUT"/o/gog/{radio,usb,host,dsp}.o "$OUT"/o/{gog_bridge,gog_host,air_radio}.o)
+ALL=("${CORE[@]}" "$OUT"/o/chan.o "$OUT"/o/posix.o "$OUT"/o/gog/{radio,usb,host,dsp}.o "$OUT"/o/{gog_bridge,gog_host,air_radio,air_host,air_unit}.o)
 "$CC" "${BASE[@]}" -no-pie "${MOD[@]}" "${WARN[@]}" test/sitl/loop_test.c "${ALL[@]}" "${L[@]}" -lm -o "$OUT/loop_test"

@@ -18,10 +18,15 @@ typedef struct {
     const char *root;                               /* "/data/x" is root/data/x */
     int (*ioctl)(int fd, unsigned long what, void *arg); /* for the descriptors that sh_device() has given; -1 and errno */
     int (*poll)(int fd, short events, sim_t until);
-    int (*device)(const char *path);                /* 0: the path is no device; 1: it is one; -1: one that is not there (errno) */
+    int (*device)(const char *path);                /* 0: the path is no device; its number (1 .. 255); -1: one that is not there (errno) */
     void (*closed)(int fd);
+    long (*read)(int fd, void *out, size_t cap);
+    long (*write)(int fd, const void *data, size_t n);
+    int (*system)(const char *command);             /* NULL: there is no shell */
+    void *(*symbol)(const char *name);              /* dlsym() */
 } sh_process;
 void sh_start(sim_side side, const sh_process *p, const char *name, int (*main_fn)(int, char **), int argc, char **argv);
+int  sh_device(int fd);                             /* the number that device() gave its path, 0: a file */
 int  sh_running(sim_side side);
 int  sh_status(sim_side side);                      /* what it returned; 256: ended by sh_kill() */
 void sh_kill(sim_side side);                        /* at once, as SIGKILL or no more power */
