@@ -4,6 +4,9 @@
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #undef NDEBUG
 #include <assert.h>
 #include <signal.h>
@@ -100,7 +103,7 @@ static void channel_no_hunt_without_away(void) {
 }
 
 static void lock_held_semantics(void) {
-    char dir[] = "/tmp/fpvos_pol_XXXXXX", path[320];
+    char dir[] = "/tmp/fpvos_pol_XXXXXX", path[320], cmd[384];
     assert(mkdtemp(dir));
     snprintf(path, sizeof path, "%s/x.lock", dir);
     const int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);

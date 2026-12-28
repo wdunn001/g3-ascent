@@ -130,7 +130,7 @@ static void peer_locks(void) {
     snprintf(f, sizeof f, "%s/open_ofdm", g_root);
     assert(mkdir(f, 0755) == 0);
     snprintf(f, sizeof f, "%s/%s", g_root, TG_FPVOS_OPEN_OFDM_LOCK);
-    const int ofdm = open(f, O_RDWR | O_CREAT, O_CLOEXEC, 0644);
+    const int ofdm = open(f, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     assert(ofdm >= 0 && flock(ofdm, LOCK_EX | LOCK_NB) == 0);
     {
         const char *why = claim_once();
@@ -141,7 +141,7 @@ static void peer_locks(void) {
     snprintf(f, sizeof f, "%s/twotoz_analog", g_root);
     assert(mkdir(f, 0755) == 0);
     snprintf(f, sizeof f, "%s/twotoz_analog/%s", g_root, TG_FPVOS_RAVEN_LOCK);
-    const int rav = open(f, O_RDWR | O_CREAT, O_CLOEXEC, 0644);
+    const int rav = open(f, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     assert(rav >= 0 && flock(rav, LOCK_EX | LOCK_NB) == 0);
     {
         const char *why = claim_once();
@@ -152,7 +152,7 @@ static void peer_locks(void) {
     char analog[sizeof(TG_PATH_ANALOG_DIR) + 32];
     snprintf(analog, sizeof analog, "%s/%s", TG_PATH_ANALOG_DIR, TG_FPVOS_ANALOG_LOCK);
     if (mkdir(TG_PATH_ANALOG_DIR, 0755) == 0 || errno == EEXIST) {
-        const int an = open(analog, O_RDWR | O_CREAT, O_CLOEXEC, 0644);
+        const int an = open(analog, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
         if (an >= 0 && flock(an, LOCK_EX | LOCK_NB) == 0) {
             const char *why = claim_once();
             assert(why && !strcmp(why, "Analog has the radio"));
@@ -162,7 +162,7 @@ static void peer_locks(void) {
     }
 
     if (mkdir("/data/raven/run", 0755) == 0 || errno == EEXIST) {
-        const int rs = open(TG_FPVOS_RAVEN_STANDALONE_LOCK, O_RDWR | O_CREAT, O_CLOEXEC, 0644);
+        const int rs = open(TG_FPVOS_RAVEN_STANDALONE_LOCK, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
         if (rs >= 0 && flock(rs, LOCK_EX | LOCK_NB) == 0) {
             const char *why = claim_once();
             assert(why && !strcmp(why, "Raven has the radio"));
