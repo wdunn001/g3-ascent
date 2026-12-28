@@ -61,6 +61,10 @@ static void test_commands_and_resend(void) {
 
     fpvos_link_ask_video(&l);
     assert(fpvos_link_commands(&l));
+    assert(l.start_left == FPVOS_LINK_REPEAT && l.key_left == FPVOS_LINK_REPEAT);
+    run_repeats(&l, FPVOS_LINK_REPEAT);
+    assert(l.start_left == 0u && l.key_left == FPVOS_LINK_REPEAT);
+    assert(fpvos_link_commands(&l));
     run_repeats(&l, FPVOS_LINK_REPEAT);
     assert(!fpvos_link_commands(&l));
 
