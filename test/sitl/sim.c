@@ -65,6 +65,21 @@ static event pop(void) {
     return top;
 }
 
+/* The models take addresses below 4 GB, where the chips have theirs, and the heap of a program that is not position independent begins anywhere in
+ * the first GB: again until it is out of the way of all of them. (setarch -R would do it too; docker does not allow that.) */
+__attribute__((constructor)) static void heap_elsewhere(int argc, char **argv) {
+    const unsigned long at = (unsigned long)sbrk(0), stacks = 0x10000000ul + (unsigned long)THREADS * STACK;
+    const char *tries = getenv("SITL_HEAP_TRIES");
+    char n[12];
+    (void)argc;
+    if (at >= stacks && at < 0x3c000000ul) return;
+    snprintf(n, sizeof n, "%d", tries ? atoi(tries) + 1 : 1);
+    if (atoi(n) > 500) { fprintf(stderr, "sim: no place for the heap (%lx)\n", at); abort(); }
+    setenv("SITL_HEAP_TRIES", n, 1);
+    execv("/proc/self/exe", argv);
+    abort();
+}
+
 static void trampoline(void) {
     thread *t = g_cur;
     t->fn(t->arg);

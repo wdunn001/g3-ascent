@@ -341,6 +341,11 @@ void air_radio_start(void) {
         if (a == MAP_FAILED || b == MAP_FAILED || c == MAP_FAILED) abort();
         mapped = 1;
     }
+    /* The firmware's own variables as the boot loader leaves them. Those of the world outside stay */
+    const uint32_t run = g_run;
+    const double ppm = air_radio_ppm;
+    SIM_FRESH(air_radio);
+    g_run = run, air_radio_ppm = ppm;
     memset((void *)0x200000u, 0, 16384);
     memcpy((void *)0x200000u, k_config, sizeof k_config);
     memset(g_reg, 0, sizeof g_reg);
@@ -363,10 +368,6 @@ void air_radio_off(void) {
     sim_kill_side(SIM_AIR_RADIO);
 }
 const air_radio_state *air_radio_look(void) {
-    const struct ar_rf_rx_info *const r = ar_rf_receive_information();
-    const struct ar_rf_ap_info *const a = ar_rf_ap_information();
-    sim_log("radio: headers %u right %u wrong %u empty, last %08x %08x %08x; phy %u, rates asked %u, uplink packets %u, connects %u", r->matching_control_headers, r->bad_control_headers,
-            r->empty_control_headers, r->last_control_words[0], r->last_control_words[1], r->last_control_words[2], a->uplink_phy, a->mcs_requests, a->uplink_packets, a->connects);
     g_look.connected = ar_rf_ap_information()->state == 2;
     g_look.retx_off = ar_rf_ap_information()->retx_disables;
     return &g_look;

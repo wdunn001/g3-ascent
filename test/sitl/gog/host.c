@@ -14,6 +14,7 @@
 
 #include "../posix.h"
 #include "ar8030_burst.h"
+#include "fpvos_session.h"
 #include "gog.h"
 #include "s2_loader.h"
 #include "tg_contract.h"
@@ -242,8 +243,15 @@ static int begin(int argc, char **argv) {
     if (fpvos_radio_claim(&why) != 0) { fprintf(sh_goggle_out, "sitl: the radio is not free: %s\n", why ? why : ""); return 1; }
     return fpvos_view_main(argc, argv);
 }
+int (*gog_on_ui)(const void *msg, size_t n);
+static long sent(const char *path, const void *data, size_t n) {
+    (void)path;
+    if (gog_on_ui && gog_on_ui(data, n)) return (long)n;
+    errno = ENOENT;
+    return -1;
+}
 void gog_host_start(int channel, int most, int pair, const char *more) {
-    static const sh_process k = { .root = g_root, .ioctl = io, .poll = look, .device = device, .closed = closed };
+    static const sh_process k = { .root = g_root, .ioctl = io, .poll = look, .device = device, .closed = closed, .sent = sent };
     char a[2][32], rest[400] = "", *argv[23] = { "fpvos_view", "join", "--session", "--assets=" DATA, a[0], "--live-tx", a[1], "--quad", "--no-tx-cal" };
     int argc = 9;
     sh_kill(SIM_GOGGLE_HOST);
@@ -256,6 +264,56 @@ void gog_host_start(int channel, int most, int pair, const char *more) {
     sh_start(SIM_GOGGLE_HOST, &k, "fpvos_view", begin, argc, argv);
 }
 void gog_host_stop(void) { gog_g_stop = 1; }
+
+/* ---- the session ---- */
+
+static gog_session g_s;
+static gog_session_state g_ss = { .code = -1 };
+static uint32_t g_life;
+const gog_session_state *gog_session_look(void) { return &g_ss; }
+void gog_session_width(int most_mhz) {
+    char line[60];
+    g_s.most_mhz = most_mhz;
+    const int n = snprintf(line, sizeof line, TG_FPVOS_WIDTH_KEY "=%d MHz\n", most_mhz);
+    sh_file(g_root, TG_PATH_CONFIG "/" TG_FPVOS_SETTINGS_FILE, line, (size_t)n);
+}
+static void *session(void *mine) {
+    const uint32_t me = (uint32_t)(uintptr_t)mine;
+    fpvos_session_place place = { g_s.channel, g_s.channel, -1 };
+    fpvos_session_policy policy = { 0 };
+    int pair = g_s.pair, video = 1;
+    for (int again = 1; again && g_life == me;) {
+        char more[300];
+        snprintf(more, sizeof more, "%s%s %s", video && g_s.video ? "--video=" : "", video && g_s.video ? g_s.video : "", g_s.more ? g_s.more : "");
+        const sim_t t0 = sim_now();
+        char data[600];
+        const uint64_t known = fpvos_session_pair_mark(sh_path(g_root, DATA, data, sizeof data));
+        gog_host_start(place.now, g_s.most_mhz, pair, more);
+        g_ss.starts++;
+        while (g_life == me && sh_running(SIM_GOGGLE_HOST)) sim_sleep(100 * SIM_MS);
+        if (g_life != me) return NULL;
+        const int code = g_ss.code = sh_status(SIM_GOGGLE_HOST);
+        again = fpvos_session_again(&policy, code, (sim_now() - t0) / SIM_MS);
+        if (code == FPVOS_END_LOST || code == FPVOS_END_NO_MODE || code == FPVOS_END_MOVED) pair = 0;
+        if (fpvos_session_pair_mark(data) != known) pair = 0;
+        if (code == FPVOS_END_NO_MODE) video = 0;
+        fpvos_session_channel(&place, code == FPVOS_END_MOVED ? FPVOS_END_LOST : code, -1);
+        sim_log("session: the receiver ended with %d%s", code, again ? ", again" : "");
+    }
+    g_ss.runs = 0;
+    return NULL;
+}
+void gog_session_start(const gog_session *s) {
+    gog_session_width(s->most_mhz);
+    g_s = *s, g_ss = (gog_session_state){ .runs = 1, .code = -1 };
+    sim_spawn(SIM_WORLD, "session", session, (void *)(uintptr_t)++g_life);
+}
+void gog_session_stop(void) { gog_host_stop(); }
+void gog_session_cut(void) {
+    g_life++, g_ss.runs = 0;
+    sh_kill(SIM_GOGGLE_HOST);
+    gog_radio_off();
+}
 int gog_host_file(const char *path, char *out, size_t cap) {
     char p[600];
     FILE *f = fopen(sh_path(g_root, path, p, sizeof p), "rb");

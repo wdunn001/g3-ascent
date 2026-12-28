@@ -100,7 +100,7 @@ SH=(open close fopen fclose access stat unlink remove mkdir rename readlink open
     usleep sleep nanosleep clock_nanosleep pthread_create pthread_join pthread_detach pthread_self pthread_setname_np pthread_setschedparam pthread_sigmask
     pthread_mutex_init pthread_mutex_destroy pthread_mutex_lock pthread_mutex_trylock pthread_mutex_unlock pthread_cond_init pthread_cond_destroy
     pthread_cond_signal pthread_cond_broadcast pthread_cond_wait pthread_cond_timedwait sched_setscheduler setpriority sched_setaffinity
-    getenv exit fork system waitpid signal sigaction read write lstat mkstemp select prctl syscall dlsym socket)
+    getenv exit fork system waitpid signal sigaction read write lstat mkstemp select prctl syscall dlsym socket sendto)
 SHR="kill=sh_kill_ _exit=sh__exit"; for f in "${SH[@]}"; do SHR+=" $f=sh_$f"; done
 HO=("${HOST[@]/#/$OUT/o/host/}"); HO=("${HO[@]/%/.o}")
 SIDE_RENAME="$SHR stdout=sh_goggle_out stderr=sh_goggle_err main=fpvos_view_main g_stop=gog_g_stop" side gog_host "fpvos_view_main fpvos_radio_claim gog_g_stop" "${HO[@]}" "${L[@]}"

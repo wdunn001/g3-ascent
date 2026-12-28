@@ -13,6 +13,8 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/select.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -299,7 +301,17 @@ int sh_system(const char *what) { return ME->p.system ? ME->p.system(what) : -1;
 void *sh_dlsym(void *lib, const char *name) { (void)lib; return ME->p.symbol ? ME->p.symbol(name) : NULL; }
 int sh_prctl(int what, ...) { (void)what; return 0; }
 long sh_syscall(long what, ...) { (void)what; return 0; }
-int sh_socket(int a, int b, int c) { (void)a, (void)b, (void)c; errno = EACCES; return -1; } /* no network */
+int sh_socket(int family, int type, int c) {
+    (void)c;
+    if (ME->p.sent && family == AF_UNIX && type == SOCK_DGRAM) return mine(open("/dev/null", O_RDWR | O_CLOEXEC), 255);
+    errno = EACCES; /* no network */
+    return -1;
+}
+ssize_t sh_sendto(int fd, const void *data, size_t n, int flags, const struct sockaddr *to, socklen_t len) {
+    (void)flags, (void)len;
+    if (sh_device(fd) != 255) { errno = ENOTSOCK; return -1; }
+    return ME->p.sent(((const struct sockaddr_un *)(const void *)to)->sun_path, data, n);
+}
 pid_t sh_waitpid(pid_t p, int *s, int o) { (void)p, (void)s, (void)o; errno = ECHILD; return -1; }
 void *sh_signal(int sig, void *fn) { (void)sig, (void)fn; return NULL; }
 int sh_sigaction(int sig, const void *a, void *b) { (void)sig, (void)a, (void)b; return 0; }

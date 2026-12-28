@@ -39,10 +39,11 @@ typedef struct {
 const air_unit_state *air_unit_look(void);
 
 /* An encoded picture, by the number that its slices carry: the hash of its NAL units, each with a start code of four bytes. 0: too old, or never there */
-typedef struct { uint32_t number; uint64_t hash; uint32_t bytes; int key, w, h; } air_picture;
+typedef struct { uint32_t number; uint64_t hash; uint32_t bytes; int key, w, h, slices; struct { uint32_t bytes; uint64_t hash; } slice[32]; } air_picture;
 const air_picture *air_unit_picture(uint32_t number);
 int  air_picture_number(const uint8_t *au, size_t n, uint32_t *number);  /* of a picture as it came out at the other end; -1: it says none */
 uint64_t air_picture_hash(const uint8_t *au, size_t n);
+int  air_picture_lacks(const air_picture *p, const uint8_t *au, size_t n); /* how many of its slices are not there, the others being as they were encoded and in order; -1: it is not so */
 /* The text at the row, the way the flight controller drew it at draw `draw` */
 void air_osd_text(uint32_t draw, int row, int cols, char *out);
 #endif

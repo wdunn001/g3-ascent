@@ -80,13 +80,13 @@ static void gather(uint32_t src, int door2) {
         measure(x, ants, IN, 1, 0, (int32_t *)DP(0x3c0u) + p * words);
     }
 }
-/* The block as one antenna's: added up by the bridge's weights, or antenna 0's */
+/* The block as one antenna's, AR8030_SLOT_DDC_GAIN times as large: added up by the bridge's weights, of which a half is once, or antenna 0's */
 static void together(uint32_t src) {
     const uint32_t comb = DM(0x138u);
     memmove(g_in, g_in + BLOCK, HIST * sizeof *g_in);
     if (!comb) {
         fetch(src, 0);
-        memcpy(g_in + HIST, g_raw[0], sizeof g_raw[0]);
+        for (int k = 0; k < BLOCK; k++) g_in[HIST + k] = (ar8030_ci16){ (int16_t)(g_raw[0][k].i * AR8030_SLOT_DDC_GAIN), (int16_t)(g_raw[0][k].q * AR8030_SLOT_DDC_GAIN) };
         return;
     }
     const int ants = comb == 1u ? 2 : 4;
@@ -101,6 +101,19 @@ static void together(uint32_t src) {
             }
             g_in[HIST + k] = (ar8030_ci16){ (int16_t)re, (int16_t)im };
         }
+    }
+}
+
+/* ar8030_slot_ddc_run(), which makes its input so large itself: the program does that only for one antenna's (build_fpvos_dsp.py) */
+static void resample(const ar8030_ci16 *in, ar8030_ci16 *out) {
+    for (int t = 0; t < AR8030_SLOT_IN / AR8030_SLOT_PIECE; t++) for (int p = 0; p < AR8030_SLOT_PHASES; p++) for (int n = 0; n < AR8030_SLOT_LANES; n++, out++) {
+        const ar8030_ci16 *x = in + t * AR8030_SLOT_PIECE + n * AR8030_SLOT_STEP + g_ddc.first[p];
+        int re = 0, im = 0;
+        for (int k = 0; k < AR8030_SLOT_TAPS; k++) {
+            re += (x[k].i * g_ddc.c_re[p][k] + x[k].q * g_ddc.c_im[p][k]) >> 15;
+            im += (x[k].q * g_ddc.c_re[p][k] - x[k].i * g_ddc.c_im[p][k]) >> 15;
+        }
+        *out = (ar8030_ci16){ (int16_t)re, (int16_t)im };
     }
 }
 
@@ -143,7 +156,7 @@ static sim_t narrow(uint32_t op) {
     case 2u: case 3u: case 4u: {
         const int count = op == 3u ? (int)ARG(3) : 0, words = op == 3u && DM(0x124u) == 64u;
         together(src);
-        ar8030_slot_ddc_run(&g_ddc, g_in + HIST, packed);
+        resample(g_in + HIST, packed);
         memcpy(tab, DP(0x1e000u), sizeof tab);
         ar8030_slot_bins(tab, g_time, packed, (int32_t)ARG(2), count, (int)ARG(4), words, bins);
         if (op == 2u) { memcpy(MEM(dst), packed, sizeof packed); return 260 * SIM_US; }

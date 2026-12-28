@@ -22,6 +22,7 @@ typedef struct {
     void (*closed)(int fd);
     long (*read)(int fd, void *out, size_t cap);
     long (*write)(int fd, const void *data, size_t n);
+    long (*sent)(const char *path, const void *data, size_t n); /* a datagram to a socket of that name; NULL: there are no sockets at all */
     int (*system)(const char *command);             /* NULL: there is no shell */
     void *(*symbol)(const char *name);              /* dlsym() */
 } sh_process;

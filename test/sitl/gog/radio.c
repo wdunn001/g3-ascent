@@ -166,7 +166,7 @@ static struct { int on; uint32_t hold, quiet[4]; } g_agc;
 static int32_t g_cap_hdb;
 static int g_solved, g_eff_hdb;
 static struct fpvos_tx_duty g_duty;
-static struct { int on, first; uint32_t end, slot; sim_t air; int at; } g_tx;
+static struct { int on, first, spoke; uint32_t end, slot; sim_t air; int at; } g_tx;
 static uint32_t g_ms, g_ms_tx, g_held_seq;
 static sim_t g_ready;
 static uint32_t g_status;
@@ -333,7 +333,9 @@ static void transmit(void) {
     if (to > (int)slot->nsamp) to = (int)slot->nsamp;
     if (g_tx.first ? to >= 1564 : to > g_tx.at) { /* (its size is taken from the first part) */
         chan_up(g_tx.first, g_tx.air, g.khz, g_eff_hdb / 2.0, (const ar8030_ci16 *)(uintptr_t)slot->addr + g_tx.at, to - g_tx.at);
-        if (g_tx.first) g.fires++;
+        const ar8030_ci16 *const x = (const ar8030_ci16 *)(uintptr_t)slot->addr;
+        if (g_tx.first) g.fires++, g_tx.spoke = 0;
+        for (int i = g_tx.at; i < to && !g_tx.spoke; i++) if (x[i].i || x[i].q) g_tx.spoke = 1, g.spoke++;
         g_tx.first = 0, g_tx.at = to;
     }
     const uint32_t left = fpvos_sched_sub(g_tx.end, now_lin());

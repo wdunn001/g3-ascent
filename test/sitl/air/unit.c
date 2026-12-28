@@ -2,6 +2,7 @@
 #include "unit.h"
 
 #include <errno.h>
+#include <linux/spi/spidev.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,7 +14,7 @@
 
 int kestrel_air_main(int argc, char **argv);
 
-enum { D_FC = 1, D_VENC, D_MEM, PICTURES = 4096 };
+enum { D_FC = 1, D_VENC, D_MEM, D_IMU, PICTURES = 4096 };
 air_world air_around = { .temp_c = 55 };
 air_unit_state cam_look;
 static char g_root[300];
@@ -32,6 +33,16 @@ void cam_picture(uint32_t number, const uint8_t *s, uint32_t n, int k, int key, 
     air_picture *p = &g_pic[number % PICTURES];
     if (!k) *p = (air_picture){ .number = number, .hash = FNV, .key = key, .w = w, .h = h };
     p->hash = fnv(p->hash, s, n), p->bytes += n;
+    if (p->slices == 32) abort();
+    p->slice[p->slices].bytes = n, p->slice[p->slices++].hash = fnv(FNV, s, n);
+}
+int air_picture_lacks(const air_picture *p, const uint8_t *au, size_t n) {
+    int lacks = 0;
+    for (int k = 0; k < p->slices; k++) {
+        const uint32_t b = p->slice[k].bytes;
+        if (n >= b && fnv(FNV, au, b) == p->slice[k].hash) au += b, n -= b; else lacks++;
+    }
+    return n ? -1 : lacks;
 }
 const air_picture *air_unit_picture(uint32_t number) { const air_picture *p = &g_pic[number % PICTURES]; return number && p->number == number ? p : NULL; }
 int air_picture_number(const uint8_t *au, size_t n, uint32_t *number) {
@@ -116,6 +127,7 @@ static int device(const char *path) {
     if (!strcmp(path, "/dev/ttyAMA1")) return D_FC;
     if (!strcmp(path, "/dev/venc")) return D_VENC;
     if (!strcmp(path, "/dev/mem")) return D_MEM;
+    if (!strcmp(path, "/dev/spidev0.0")) return D_IMU;
     if (!strncmp(path, "/dev/", 5)) { errno = ENOENT; return -1; }
     return 0;
 }
@@ -131,7 +143,31 @@ static int dev_poll(int fd, short events, sim_t until) {
     while (!cam_ready()) if ((until >= 0 && sim_now() >= until) || !sim_wait(&g_slice, until)) return cam_ready();
     return 1;
 }
-static int dev_ioctl(int fd, unsigned long what, void *arg) { (void)fd, (void)what, (void)arg; errno = ENOTTY; return -1; }
+/* The camera's ICM-40609-D, lying still: its FIFO has a sample each millisecond */
+static struct { uint8_t reg[128]; uint64_t read; } g_imu;
+static void spi(const uint8_t *tx, uint8_t *rx, uint32_t n) {
+    const uint64_t now = (uint64_t)(sim_now() / SIM_MS);
+    const uint32_t r = tx[0] & 0x7fu;
+    memset(rx, 0, n);
+    if (!(tx[0] & 0x80u)) { if (r == 0x4bu) g_imu.read = now; else if (r != 0x11u) g_imu.reg[r] = tx[1]; return; }
+    if (now - g_imu.read > 128u) g_imu.read = now - 128u;
+    const uint32_t have = 16u * (uint32_t)(now - g_imu.read);
+    if (r == 0x75u) rx[1] = 0x3b;
+    else if (r == 0x2eu) rx[1] = (uint8_t)(have >> 8), rx[2] = (uint8_t)have;
+    else if (r == 0x30u) for (uint32_t i = 1; i + 16u <= n && g_imu.read < now; i += 16u, g_imu.read++) {
+        const uint32_t us = (uint32_t)(g_imu.read * 1000u);
+        rx[i] = 0x68, rx[i + 5] = 4, rx[i + 14] = (uint8_t)(us >> 8), rx[i + 15] = (uint8_t)us;
+        for (int k = 2; k <= 12; k += 2) rx[i + (uint32_t)k] = (uint8_t)(sim_rand() & 7u);
+    } else for (uint32_t i = 1; i < n; i++) rx[i] = g_imu.reg[(r + i - 1u) & 127u];
+}
+static int dev_ioctl(int fd, unsigned long what, void *arg) {
+    if (sh_device(fd) == D_IMU) {
+        if (what == SPI_IOC_MESSAGE(1)) { const struct spi_ioc_transfer *t = arg; spi((const uint8_t *)(uintptr_t)t->tx_buf, (uint8_t *)(uintptr_t)t->rx_buf, t->len); }
+        return 0;
+    }
+    errno = ENOTTY;
+    return -1;
+}
 static int shell(const char *what) {
     if (!strcmp(what, "reboot")) g_reboot = 1;
     return 0;
@@ -174,11 +210,11 @@ int air_unit_file(const char *path, char *out, size_t cap) {
 
 static void start(void) {
     static const sh_process k = { .root = g_root, .ioctl = dev_ioctl, .poll = dev_poll, .device = device, .read = dev_read, .write = dev_write, .system = shell };
-    char *argv[] = { "kestrel-air", "--tx-mode", "ar8030", getenv("AIR_VERBOSE") ? "--bb-verbose" : NULL };
+    char *argv[] = { "kestrel-air", "--tx-mode", "ar8030", "--imu", getenv("AIR_VERBOSE") ? "--bb-verbose" : NULL };
     SIM_FRESH(air_host);
-    memset(&g_fc, 0, sizeof g_fc);
+    memset(&g_fc, 0, sizeof g_fc), memset(&g_imu, 0, sizeof g_imu);
     cam_look.starts++;
-    sh_start(SIM_AIR_HOST, &k, "kestrel-air", kestrel_air_main, argv[3] ? 4 : 3, argv);
+    sh_start(SIM_AIR_HOST, &k, "kestrel-air", kestrel_air_main, argv[4] ? 5 : 4, argv);
 }
 static void *life(void *mine) {
     const uint32_t me = (uint32_t)(uintptr_t)mine;
