@@ -1,13 +1,13 @@
-#!/usr/bin/env bash
-# Host C unit tests (canonical list). CI runs this via .github/workflows/ci.yml.
+#!/bin/sh
+# Host C unit tests (canonical list). CI: bash test/host-tests.sh; lab fleet: sh test/host-tests.sh.
 # SPDX-License-Identifier: AGPL-3.0-or-later
-set -euo pipefail
+set -eu
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO_ROOT"
 
 TG="${TINKERGLASS:-$REPO_ROOT/tinkerglass}"
-TG_SDK=(-I"$TG/device/sdk")
+TG_SDK="-I$TG/device/sdk"
 
 cc -std=c11 -Wall -Wextra -Werror -Iinclude \
   service/open8030_mac.c test/open8030_mac_test.c -o /tmp/open8030_mac_test
@@ -101,16 +101,16 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen \
   service/open8030_mac.c service/open8030_dev.c service/s2_loader.c service/fpvos_tx_cal.c \
   test/fpvos_tx_pwr_test.c -lm -lpthread -o /tmp/fpvos_tx_pwr_test
 /tmp/fpvos_tx_pwr_test
-cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen "${TG_SDK[@]}" \
+cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen $TG_SDK \
   service/fpvos_session.c service/s2_loader.c test/fpvos_session_test.c -lm -lpthread -o /tmp/fpvos_session_test
 /tmp/fpvos_session_test
-cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen "${TG_SDK[@]}" \
+cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen $TG_SDK \
   service/fpvos_session.c test/fpvos_supervisor_test.c -o /tmp/fpvos_supervisor_test
 timeout 60 /tmp/fpvos_supervisor_test
-cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload "${TG_SDK[@]}" \
+cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload $TG_SDK \
   test/fpvos_aircraft_test.c -o /tmp/fpvos_aircraft_test
 /tmp/fpvos_aircraft_test
-cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload "${TG_SDK[@]}" \
+cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload $TG_SDK \
   test/fpvos_rec_test.c -o /tmp/fpvos_rec_test
 /tmp/fpvos_rec_test
 
