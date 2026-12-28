@@ -93,7 +93,7 @@ static int slice_reassembly_pending(const ar8030_video_stream *s) {
 
 static void flush_au(ar8030_video_stream *s) {
     if (s->has_slice) {
-        if (!au_complete(s) && s->slices_n != 0u) s->hurt = 1u;
+        if (!au_complete(s)) s->hurt = 1u;
         /* Prefer to start on an intact keyframe. After AR8030_KEYS_WAIT damaged ones take the next that has
          * its parameter sets: intra refresh fills in what it lacks. */
         if (s->is_key) {
