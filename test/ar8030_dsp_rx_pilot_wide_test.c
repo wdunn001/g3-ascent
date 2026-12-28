@@ -34,7 +34,7 @@ static void test_shift_tone_via_equalize(void) {
 
     ar8030_cf sym[AR8030_TONES_5M];
     ar8030_cf y[AR8030_TONES_5M];
-    const ar8030_cf *ants[1] = { sym };
+    const ar8030_cf *ants[AR8030_MAX_ANT] = { sym };
     memset(sym, 0, sizeof sym);
     for (int shift = -2; shift <= 2; shift++) {
         memset(y, 0, sizeof y);
@@ -59,7 +59,7 @@ static void test_pilot_equalize_one_pilot_zeros(void) {
     int8_t signs[1] = { 1 };
     ar8030_cf sym[AR8030_TONES_5M];
     ar8030_cf y[AR8030_TONES_5M];
-    const ar8030_cf *ants[1] = { sym };
+    const ar8030_cf *ants[AR8030_MAX_ANT] = { sym };
     sym[215] = (ar8030_cf){ 1.0f, 0.0f };
     ar8030_pilot_equalize_symbol_5m(ants, 1, pilots, signs, 0, y);
     for (int i = 0; i < (int)AR8030_TONES_5M; i++) {

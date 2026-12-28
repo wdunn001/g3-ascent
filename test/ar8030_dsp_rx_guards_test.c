@@ -67,7 +67,7 @@ static void test_ddc_guards(void) {
 
 static void test_cp_sync_guards(void) {
     ar8030_cf buf[4096];
-    const ar8030_cf *ant[1] = { buf };
+    const ar8030_cf *ant[AR8030_MAX_ANT] = { buf };
     int off;
     float eps;
     memset(buf, 0, sizeof buf);
@@ -83,9 +83,9 @@ static void test_cp_sync_guards(void) {
 static void test_extract_guards(void) {
     ar8030_cf buf[50000];
     ar8030_cf *sym = buf;
-    const ar8030_cf *ant[1] = { buf };
-    ar8030_cf *sym_out[1] = { sym };
-    float noise[1];
+    const ar8030_cf *ant[AR8030_MAX_ANT] = { buf };
+    ar8030_cf *sym_out[AR8030_MAX_ANT] = { sym };
+    float noise[AR8030_MAX_ANT];
     EXPECT_EQ(ar8030_extract_symbols_5m(NULL, 1, 50000, 0, 0.0f, sym_out, noise), -1);
     EXPECT_EQ(ar8030_extract_symbols_5m(ant, 1, 50000, -1, 0.0f, sym_out, noise), -1);
     EXPECT_EQ(ar8030_extract_symbols_5m(ant, 1, 100, 0, 0.0f, sym_out, noise), -2);
@@ -98,7 +98,7 @@ static void test_pilot_wide_guards(void) {
     int8_t signs1[AR8030_WIDE_PILOTS];
     ar8030_cf sym1[AR8030_TONES_5M];
     ar8030_cf y1[AR8030_TONES_5M];
-    const ar8030_cf *ants1[1] = { sym1 };
+    const ar8030_cf *ants1[AR8030_MAX_ANT] = { sym1 };
     for (int j = 0; j < AR8030_WIDE_PILOTS; j++) {
         pilots1[j] = (uint16_t)(215 + 2 * j);
         signs1[j] = 1;
@@ -113,7 +113,7 @@ static void test_pilot_wide_guards(void) {
     uint16_t data[AR8030_DL_DATA_SYMBOLS * AR8030_WIDE_DATA_TONES];
     ar8030_cf sym[AR8030_DL_SYMBOLS * AR8030_TONES_5M];
     ar8030_cf y_out[AR8030_DL_SYMBOLS * AR8030_TONES_5M];
-    const ar8030_cf *ants[1] = { sym };
+    const ar8030_cf *ants[AR8030_MAX_ANT] = { sym };
     float noise[AR8030_MAX_ANT];
     memset(sym, 0, sizeof sym);
     memset(noise, 0, sizeof noise);

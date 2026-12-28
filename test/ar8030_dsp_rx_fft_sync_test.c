@@ -97,7 +97,7 @@ static void test_cp_sync_synthetic_peak(void) {
             memcpy((void *)(head + AR8030_FFT_5M), head, AR8030_CP_5M * sizeof(ar8030_cf));
         }
     }
-    const ar8030_cf *ant[1] = { buf };
+    const ar8030_cf *ant[AR8030_MAX_ANT] = { buf };
     int off = -1;
     float eps = 0.0f;
     EXPECT_EQ(ar8030_cp_sync_5m(ant, 1, total, lead - 8, 32, &off, &eps), 0);
@@ -111,9 +111,9 @@ static void test_extract_noise_floor(void) {
     ar8030_cf *buf = calloc(total, sizeof(ar8030_cf));
     ar8030_cf *sym = calloc(AR8030_DL_SYMBOLS * AR8030_TONES_5M, sizeof(ar8030_cf));
     EXPECT(buf && sym);
-    const ar8030_cf *ant[1] = { buf };
-    ar8030_cf *sout[1] = { sym };
-    float noise[1];
+    const ar8030_cf *ant[AR8030_MAX_ANT] = { buf };
+    ar8030_cf *sout[AR8030_MAX_ANT] = { sym };
+    float noise[AR8030_MAX_ANT];
     EXPECT_EQ(ar8030_extract_symbols_5m(ant, 1, total, 0, 0.0f, sout, noise), 0);
     EXPECT(noise[0] >= 1e-12f);
     free(buf);
