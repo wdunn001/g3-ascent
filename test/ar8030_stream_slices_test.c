@@ -76,9 +76,10 @@ static int test_reorder_slices(void) {
     sink_t ctx = { 0 };
     ar8030_video_stream vs;
     CHECK(ar8030_stream_init(&vs, on_au, on_damage, &ctx) == 0);
-    push_record(&vs, wire, p_pay, 11u, 5u, AR8030_SLICE_MORE | 1u);
-    push_record(&vs, wire, s0, k0, 5u, AR8030_SLICE_LAST | 0u);
-    CHECK(ctx.aus == 1 && vs.slice_mask == 3u);
+    /* Out of order: P last-slice (idx 1) before key first-slice (idx 0). */
+    push_record(&vs, wire, p_pay, 11u, 5u, AR8030_SLICE_LAST | 1u);
+    push_record(&vs, wire, s0, k0, 5u, AR8030_SLICE_MORE | 0u);
+    CHECK(ctx.aus == 1 && vs.slice_mask == 3u && vs.slices_n == 2u);
     ar8030_stream_free(&vs);
     return 0;
 }

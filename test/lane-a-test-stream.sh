@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # lane/q-a-test-stream host tests — run from repo root (cc only).
+if [ -z "${BASH_VERSION:-}" ]; then exec /usr/bin/env bash "$0" "$@"; fi
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
