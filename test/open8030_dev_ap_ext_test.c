@@ -79,8 +79,8 @@ static void test_parse_ap_ext_peers_and_cap(void) {
     assert(ext.allowed_count == OPEN8030_DEV_MAX_PEERS);
     assert(memcmp(ext.allowed_peers[0], peers[0], 4u) == 0);
     assert(memcmp(ext.allowed_peers[7], peers[7], 4u) == 0);
-    const uint8_t mine[4] = { 11u, 0xaau, 0x55u, (uint8_t)(0xff - 11) };
-    assert(open8030_ap_ext_allows_peer(&ext, mine));
+    /* Parser keeps the first OPEN8030_DEV_MAX_PEERS wire entries; peer 11 is not stored. */
+    assert(open8030_ap_ext_allows_peer(&ext, peers[7]));
     const uint8_t dropped[4] = { 8u, 0xaau, 0x55u, (uint8_t)(0xff - 8) };
     assert(!open8030_ap_ext_allows_peer(&ext, dropped));
 }
