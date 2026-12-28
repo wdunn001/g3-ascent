@@ -7,6 +7,7 @@
  */
 #include "ar8030_ldpc_ref.h"
 #include "ar8030_phy.h"
+#include "ar8030_rx_wide.h"
 
 #include <assert.h>
 #include <limits.h>
@@ -34,7 +35,7 @@ static void test_checks_and_turns(void) {
     };
     for (size_t i = 0; i < sizeof expect / sizeof expect[0]; i++) {
         assert(ar8030_ldpc_checks(expect[i].rate) == expect[i].checks);
-        const ar8030_ldpc_ref_code *code = ar8030_ldpc_ref_code(expect[i].rate);
+        const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(expect[i].rate);
         int ref_turn[AR8030_LDPC_COLS], impl_turn[AR8030_LDPC_COLS];
         memset(ref_turn, 0x5a, sizeof ref_turn);
         memset(impl_turn, 0xa5, sizeof impl_turn);
@@ -45,7 +46,7 @@ static void test_checks_and_turns(void) {
 }
 
 static void test_ref_syndrome_matches_impl(ar8030_ldpc_rate rate) {
-    const ar8030_ldpc_ref_code *code = ar8030_ldpc_ref_code(rate);
+    const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(rate);
     uint8_t word[L], sum_ref[AR8030_LDPC_CHECKS], sum_impl[AR8030_LDPC_CHECKS];
     uint8_t target[AR8030_LDPC_CHECKS];
 
@@ -71,7 +72,7 @@ static void test_ref_syndrome_matches_impl(ar8030_ldpc_rate rate) {
 
 static void test_rotate_boundary_syndrome(void) {
     /* A single 1 at each column edge exercises z-fold shifts in the syndrome path. */
-    const ar8030_ldpc_ref_code *code = ar8030_ldpc_ref_code(AR8030_LDPC_R12);
+    const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(AR8030_LDPC_R12);
     uint8_t word[L];
 
     for (int c = 0; c < AR8030_LDPC_COLS; c++) {
@@ -108,7 +109,7 @@ static void test_ref_encode_all_rates(void) {
     uint8_t word[L];
 
     for (size_t t = 0; t < sizeof tab / sizeof tab[0]; t++) {
-        const ar8030_ldpc_ref_code *code = ar8030_ldpc_ref_code(tab[t].rate);
+        const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(tab[t].rate);
         const int k = L - tab[t].checks;
         for (int trial = 0; trial < 16; trial++) {
             memset(word, 0, sizeof word);
@@ -155,7 +156,7 @@ static void corrupt_llr(int16_t *llr, const uint8_t *truth, int count, unsigned 
 }
 
 static void test_decode_clean_early_exit(ar8030_ldpc_rate rate) {
-    const ar8030_ldpc_ref_code *code = ar8030_ldpc_ref_code(rate);
+    const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(rate);
     const int checks = ar8030_ldpc_checks(rate);
     const int k = L - checks;
     uint8_t word[L], dec[L], target[AR8030_LDPC_CHECKS];
@@ -185,7 +186,7 @@ static void test_decode_clean_early_exit(ar8030_ldpc_rate rate) {
 }
 
 static void test_decode_correct_errors(ar8030_ldpc_rate rate) {
-    const ar8030_ldpc_ref_code *code = ar8030_ldpc_ref_code(rate);
+    const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(rate);
     const int checks = ar8030_ldpc_checks(rate);
     const int k = L - checks;
     uint8_t word[L], dec[L], target[AR8030_LDPC_CHECKS];
@@ -212,7 +213,7 @@ static void test_decode_correct_errors(ar8030_ldpc_rate rate) {
 }
 
 static void test_decode_iteration_limits(ar8030_ldpc_rate rate) {
-    const ar8030_ldpc_ref_code *code = ar8030_ldpc_ref_code(rate);
+    const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(rate);
     const int k = L - ar8030_ldpc_checks(rate);
     uint8_t word[L], dec[L];
     int16_t llr[L];
@@ -340,7 +341,7 @@ static void test_scrambler_and_tone_signs(void) {
 static void test_matrix_degree_bounds(void) {
     const ar8030_ldpc_rate rates[] = { AR8030_LDPC_R12, AR8030_LDPC_R34, AR8030_LDPC_R23 };
     for (size_t r = 0; r < sizeof rates / sizeof rates[0]; r++) {
-        const ar8030_ldpc_ref_code *code = ar8030_ldpc_ref_code(rates[r]);
+        const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(rates[r]);
         for (int row = 0; row < code->rows; row++) {
             int deg = 0;
             for (int c = 0; c < AR8030_LDPC_COLS; c++) {

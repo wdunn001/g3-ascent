@@ -41,15 +41,15 @@ static const int8_t k_ieee_r23[8][AR8030_LDPC_COLS] = {
     {-1,  6,  6, -1, -1, -1,  4, -1, 14, 30, -1,  3, 36, -1, 14, -1,  1, -1, -1, -1, -1, -1, -1,  0},
 };
 
-static const ar8030_ldpc_ref_code k_codes[3] = {
+static const ar8030_ldpc_ref_mat k_codes[3] = {
     { 12, k_ieee_r12 }, { 6, k_ieee_r34 }, { 8, k_ieee_r23 },
 };
 
-const ar8030_ldpc_ref_code *ar8030_ldpc_ref_code(ar8030_ldpc_rate rate) {
+const ar8030_ldpc_ref_mat *ar8030_ldpc_ref_code(ar8030_ldpc_rate rate) {
     return &k_codes[rate];
 }
 
-void ar8030_ldpc_ref_syndrome(const ar8030_ldpc_ref_code *code, const uint8_t bits[AR8030_LDPC_N],
+void ar8030_ldpc_ref_syndrome(const ar8030_ldpc_ref_mat *code, const uint8_t bits[AR8030_LDPC_N],
                               uint8_t out[AR8030_LDPC_CHECKS]) {
     uint8_t twice[AR8030_LDPC_COLS][2 * AR8030_LDPC_Z];
     for (int c = 0; c < AR8030_LDPC_COLS; c++) {
@@ -69,7 +69,7 @@ void ar8030_ldpc_ref_syndrome(const ar8030_ldpc_ref_code *code, const uint8_t bi
     }
 }
 
-int ar8030_ldpc_ref_syndrome_fails(const ar8030_ldpc_ref_code *code, const uint8_t bits[AR8030_LDPC_N],
+int ar8030_ldpc_ref_syndrome_fails(const ar8030_ldpc_ref_mat *code, const uint8_t bits[AR8030_LDPC_N],
                                    const uint8_t *target, uint8_t *out_sum) {
     uint8_t sum[AR8030_LDPC_CHECKS];
     ar8030_ldpc_ref_syndrome(code, bits, sum);
@@ -124,7 +124,7 @@ void ar8030_ldpc_ref_encode_r12(const uint8_t info[AR8030_LDPC_K], uint8_t codew
     }
 }
 
-void ar8030_ldpc_ref_encode(const ar8030_ldpc_ref_code *code, uint8_t word[AR8030_LDPC_N]) {
+void ar8030_ldpc_ref_encode(const ar8030_ldpc_ref_mat *code, uint8_t word[AR8030_LDPC_N]) {
     const int checks = code->rows * AR8030_LDPC_Z;
     const int k = AR8030_LDPC_N - checks;
     uint8_t sum[AR8030_LDPC_CHECKS], unit[AR8030_LDPC_CHECKS];
@@ -187,7 +187,7 @@ void ar8030_ldpc_ref_encode_short(const uint8_t *info, int n, int z, uint8_t *pa
     }
 }
 
-void ar8030_ldpc_ref_turns(const ar8030_ldpc_ref_code *code, int turn[AR8030_LDPC_COLS]) {
+void ar8030_ldpc_ref_turns(const ar8030_ldpc_ref_mat *code, int turn[AR8030_LDPC_COLS]) {
     for (int r = 0; r < code->rows; r++) {
         for (int c = 0; c < AR8030_LDPC_COLS; c++) {
             if (code->base[r][c] >= 0) turn[c] = code->base[r][c];
