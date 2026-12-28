@@ -97,9 +97,15 @@ static void test_rate_and_power_ctl(void) {
     for (int i = 0; i < 10; i++) {
         const size_t len = fpvos_link_next(&l, &seq, packet, ctl);
         assert(len > 0u && bits_ok(seq, ctl, packet, len));
-        if (ctl[1] == 0xf3u) asked++;
-        else if (ctl[1] == 0xf0u) named++;
-        else none++;
+        if (ctl[1] == 0xf3u) {
+            expect_ctl_rate(ctl, 6, 1);
+            asked++;
+        } else if (ctl[1] == 0xf0u) {
+            expect_ctl_rate(ctl, 6, 0);
+            named++;
+        } else {
+            none++;
+        }
     }
     assert(asked == 3 && named == 4 && none == 3);
 
