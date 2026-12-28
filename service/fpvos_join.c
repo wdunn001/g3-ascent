@@ -781,9 +781,12 @@ static void join_width(join_ctx *c, uint64_t now, const fpvos_rx_stats *st, int 
 
 /* The setting, while the session runs */
 static void join_width_setting(join_ctx *c) {
-    const int most = fpvos_setting_width();
+    pthread_mutex_lock(&c->rx_mu);
+    const int stock = (fpvos_rx_osd(c->rx)->air.has & AR8030_AIR_STOCK_RADIO) != 0u;
+    pthread_mutex_unlock(&c->rx_mu);
+    const int most = fpvos_width_air(fpvos_setting_width(), stock);
     if ((!c->session && !getenv("FPVOS_AIR")) || c->widths.fixed || !c->widths.most || most == c->widths.most) return;
-    printf("join: width: up to %d MHz from now on\n", most);
+    printf("join: width: up to %d MHz from now on%s\n", most, stock ? " (its radio does not run Open8030)" : "");
     if (c->width && (most == 10) != (c->width == 10)) { /* another program */
         c->end = FPVOS_END_SETTING;
         g_stop = 1;
@@ -825,7 +828,7 @@ static void join_air(join_ctx *c, int linked, uint64_t now) {
         const int n = fpvos_air_offer(r.model, r.fine_power == 1, (r.has & AR8030_AIR_PWR400) != 0, k);
         want.power = k[fpvos_air_chosen(k, n, want.power)].power;
     }
-    __atomic_store_n(&c->peek.full, r.low_power == 0 && r.dbm > 20.0f ? 1u : 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&c->peek.full, fpvos_air_full(&r) ? 1u : 0u, __ATOMIC_RELAXED);
     int say, value;
     char text[64];
     const int ask = fpvos_air_step(&c->air, &want, &r, linked, now, &say, &value);
@@ -1753,7 +1756,7 @@ static void join_mode(join_ctx *c, join_ctl *k, uint64_t now) {
 static void join_camera(join_ctx *c, join_ctl *k) {
     if (++k->video_asks % JOIN_CAMERA_EVERY != JOIN_CAMERA_ASKS) return;
     pthread_mutex_lock(&c->rx_mu);
-    const int gone = fpvos_rx_osd(c->rx)->air.encoder == 0 && !fpvos_rx_osd(c->rx)->air.paused;
+    const int gone = fpvos_air_camera_gone(&fpvos_rx_osd(c->rx)->air); /* (off for the heat it comes back by itself) */
     pthread_mutex_unlock(&c->rx_mu);
     pthread_mutex_lock(&c->au_mu);
     const ar8030_picture_mode is = fpvos_video_ask(c->mode_seen);
@@ -1774,7 +1777,7 @@ static void join_air_text(const ar8030_air_report *a, char *out, size_t cap) {
     char temp[16] = "?";
     if (a->count && a->temp_c != AR8030_NO_TEMP) snprintf(temp, sizeof temp, "%dC", a->temp_c);
     snprintf(out, cap, "%s/%umW/%.1fdBm/%s/%s/e%u/s%u/n%llu", temp, a->power, (double)a->dbm, a->low_power < 0 ? "?" : a->low_power ? "low" : "full",
-             a->encoder < 0 ? "?" : a->paused ? "paused" : a->encoder ? "video" : "stopped", a->no_picture, a->not_sent, (unsigned long long)a->count);
+             a->encoder < 0 ? "?" : a->paused ? "paused" : a->encoder ? "video" : a->camera_off == 1 ? "camera off" : "stopped", a->no_picture, a->not_sent, (unsigned long long)a->count);
 }
 
 static void join_status(join_ctx *c, const char *tone, const char *detail, const char *shortv, int level) {

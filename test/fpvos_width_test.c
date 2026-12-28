@@ -398,6 +398,10 @@ int main(void) {
 
     assert(fpvos_width_parse("20 MHz") == 20 && fpvos_width_parse("5 MHz\n") == 5 && fpvos_width_parse("40") == 40);
     assert(fpvos_width_parse("") == 0 && fpvos_width_parse("15 MHz") == 0 && fpvos_width_parse("20x") == 0);
+    /* 40 MHz only with Open8030 on the air unit; never more than the setting */
+    assert(fpvos_width_air(40, 0) == 40 && fpvos_width_air(20, 0) == 20 && fpvos_width_air(5, 0) == 5);
+    assert(fpvos_width_air(20, 1) == 20 && fpvos_width_air(10, 1) == 10 && fpvos_width_air(5, 1) == 5 && fpvos_width_air(0, 1) == 0);
+    assert(fpvos_width_air(40, 1) == 20);
     puts("fpvos_width_test: ok");
     return 0;
 }

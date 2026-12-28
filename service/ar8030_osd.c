@@ -76,7 +76,7 @@ void ar8030_osd_init(ar8030_osd_parser *p) {
     if (!p) return;
     memset(p, 0, sizeof *p);
     p->air.temp_c = AR8030_NO_TEMP;
-    p->air.low_power = p->air.encoder = p->air.paused = -1;
+    p->air.low_power = p->air.encoder = p->air.camera_off = p->air.paused = -1;
     p->air.low_setting = -1;
 }
 
@@ -148,6 +148,8 @@ static void info_read(ar8030_osd_parser *p, size_t body) {
                 else if (point) a->camlock += (part *= 0.1f) * (float)(*v - '0');
                 else if (a->camlock < 1000.0f) a->camlock = a->camlock * 10.0f + (float)(*v - '0');
             }
+        } else if ((v = value_of(l, e, "radiofw"))) {
+            if (e - v == 5 && !memcmp(v, "stock", 5u)) a->has |= AR8030_AIR_STOCK_RADIO;
         } else if ((v = value_of(l, e, "modes"))) {
             wide = fpvos_video_list(v, e);
             a->videos_listed = 1;
@@ -214,6 +216,7 @@ int ar8030_osd_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
             p->air.low_power = (len >= 30u && i + 36u <= n) ? (int8_t)(d[i + 35u] & 1u) : (int8_t)-1;
             const int state = len >= 30u && i + 36u <= n;
             p->air.encoder = state ? (int8_t)(d[i + 35u] >> 1 & 1u) : (int8_t)-1;
+            p->air.camera_off = state ? (int8_t)(d[i + 35u] >> 3 & 1u) : (int8_t)-1;
             p->air.paused = state ? (int8_t)(d[i + 35u] >> 2 & 1u) : (int8_t)-1;
             if (len >= 39u && i + 45u <= n) {
                 p->air.no_picture = d[i + 43u];

@@ -117,6 +117,7 @@ static void handle_unit(ar8030_video_stream *s, const uint8_t *u, size_t len) {
     int is_slice = type < 32;
     int is_first = is_slice && ((u[2] & 0x80u) != 0u);
     if (is_first || (type >= 32 && type <= 35) || type == 39) flush_au(s);
+    if (type == 40) return; /* behind the last slice: an Ascent's camera IMU samples, about 20 a picture. No part of the picture, and nothing here reads them */
 
     static const uint8_t k_start[4] = { 0u, 0u, 0u, 1u };
     (void)buf_append(&s->au_buf, &s->au_len, &s->au_cap, k_start, sizeof k_start);

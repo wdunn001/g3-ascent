@@ -97,6 +97,12 @@ static inline void fpvos_width_most(fpvos_width *w, int most) {
     if (most >= 40 && !w->fixed) w->at[w->steps++] = 40;
 }
 
+/* The most to ask of this air unit: `most` MHz by the setting, `stock`: its radio has the maker's firmware and not Open8030, whose
+ * width changes across 40 MHz lose the link. fpvOS's own receiver keeps it at 20 too (kestrel-air's radiofw=) */
+static inline int fpvos_width_air(int most, int stock) {
+    return stock && most > 20 ? 20 : most;
+}
+
 static inline void fpvos_width_init(fpvos_width *w, int most, int fixed) {
     memset(w, 0, sizeof *w);
     w->fixed = fixed;

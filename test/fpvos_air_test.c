@@ -134,6 +134,77 @@ static void test_say(void) {
     quiet(on, 10);
 }
 
+/* An Ascent Lite sends 19 dBm at most whatever it is set to, and may have been set to more by another receiver */
+static void test_lite(void) {
+    const fpvos_air_want on = { 201, 1 };
+    int32_t said = -1;
+    for (int named = 0; named < 2; named++) {
+        fresh(1, 1, 201, 50);
+        r.fine_power = 1;
+        step(on, 0);
+        if (named) snprintf(r.model, sizeof r.model, "Ascent Lite"), r.models++;
+        step(on, 1);
+        assert(say == FPVOS_AIR_SAY_LOW);
+        r.low_power = 0;
+        step(on, 1);
+        assert(say == FPVOS_AIR_SAY_FULL);
+        said = value;
+        assert(said == (named ? 101 : 201));                            /* "up to 100 mW" */
+    }
+    /* others as before, also when they have not said yet which levels they have */
+    static const struct { const char *model; int power, said; } k[] = { { "BETAFPV P1 Air", 201, 201 }, { "BETAFPV P1 Air", 200, 200 },
+        { "BETAFPV P1 Air", 501, 201 }, { "Ascent Lite", 200, 100 }, { "Ascent Lite", 101, 101 }, { "Ascent Lite+", 501, 501 }, { "Ascent GT Pro 4W", 4001, 4001 }, { "Something new", 501, 501 } };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+        fresh(0, 1, k[i].power, 50);
+        snprintf(r.model, sizeof r.model, "%s", k[i].model);
+        r.models++;
+        assert(fpvos_air_sends(&a, &r) == k[i].said);
+    }
+    fresh(0, 1, 201, 50);
+    snprintf(r.model, sizeof r.model, "Ascent Lite");
+    /* what counts as full power, for the samples kept of it: 19 dBm there, more than 20 elsewhere */
+    r.dbm = 18.6f;
+    assert(fpvos_air_full(&r));
+    r.dbm = 13.0f;
+    assert(!fpvos_air_full(&r));
+    snprintf(r.model, sizeof r.model, "BETAFPV P1 Air");
+    r.dbm = 18.6f;
+    assert(!fpvos_air_full(&r));
+    r.dbm = 22.5f;
+    assert(fpvos_air_full(&r));
+    r.low_power = 1;
+    assert(!fpvos_air_full(&r));
+}
+
+/* From 95 C, disarmed, it switches its camera off and by itself on again below 87: nothing to ask for, but to be said */
+static void test_camera_off(void) {
+    const fpvos_air_want on = { 101, 1 };
+    fresh(1, 1, 101, 50);
+    step(on, 1);
+    r.encoder = 0, r.paused = 0, r.camera_off = 0;
+    assert(fpvos_air_camera_gone(&r));
+    r.camera_off = -1;
+    assert(fpvos_air_camera_gone(&r));                                  /* one that does not say */
+    r.paused = 1;
+    assert(!fpvos_air_camera_gone(&r));
+    r.paused = 0, r.camera_off = 1, r.temp_c = 95;
+    assert(!fpvos_air_camera_gone(&r));
+    int times = 0;
+    for (int i = 0; i < 6; i++) {
+        step(on, 1);
+        if (say == FPVOS_AIR_SAY_CAMERA) times++;
+    }
+    assert(times == 1);
+    char text[64];
+    assert(fpvos_air_text(FPVOS_AIR_SAY_CAMERA, 95, text, sizeof text) && !strcmp(text, "Air unit hot (95 C): camera off to cool"));
+    r.camera_off = 0, r.encoder = 1, r.temp_c = 86;
+    quiet(on, 3);
+    r.camera_off = 1, r.temp_c = 95;                                    /* once more */
+    times = 0;
+    for (int i = 0; i < 6; i++) step(on, 1), times += say == FPVOS_AIR_SAY_CAMERA;
+    assert(times == 1);
+}
+
 /* A level the air unit does not have would be taken for "up to 500 mW" */
 static void test_fit(void) {
     fresh(0, 1, 201, 50);
@@ -282,6 +353,8 @@ int main(void) {
     test_warm();
     test_ask();
     test_say();
+    test_lite();
+    test_camera_off();
     test_fit();
     test_offer();
     test_most();

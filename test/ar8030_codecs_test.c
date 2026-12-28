@@ -276,6 +276,50 @@ static size_t strip_record(uint8_t *out, unsigned pic, const uint8_t *pay, size_
     return n;
 }
 
+/* An Ascent's camera has an IMU, a P1's has none: its samples come as suffix SEI (type 40) behind a picture's last slice, in that slice's
+ * record (kestrel-air's src/imu/imu.c). They are no part of what the decoder gets, nor do they end or damage a picture. */
+typedef struct { int count, keys, damaged, sei; size_t len[4]; } sei_sink;
+static void on_sei_au(const uint8_t *au, size_t len, int is_key, void *vctx) {
+    sei_sink *c = vctx;
+    for (size_t i = 0; i + 3u < len; i++)
+        if (!au[i] && !au[i + 1u] && au[i + 2u] == 1u && (au[i + 3u] >> 1 & 0x3f) == 40) c->sei++;
+    if (c->count < 4) c->len[c->count] = len;
+    c->count++;
+    c->keys += is_key;
+}
+static void on_sei_damage(void *vctx) { ((sei_sink *)vctx)->damaged++; }
+
+static void test_video_stream_camera_imu(void) {
+    static const uint8_t head[] = { 0, 0, 0, 1, 32u << 1, 1, 0x0c };
+    enum { SLICE = 27, SEI = 4 + 2 + 2 + 58 + 1 };
+    uint8_t slice[SLICE] = { 0, 0, 0, 1 }, sei[SEI] = { 0, 0, 0, 1, 40u << 1, 1, 5, 58 }, pay[256];
+    static uint8_t wire[8192];
+    memset(slice + 7, 0x66, SLICE - 7);
+    memcpy(sei + 8, "kestrel-air-IMU1", 16);
+    memset(sei + 24, 0x31, SEI - 25);
+    sei[SEI - 1] = 0x80;
+    for (int imu = 0; imu < 2; imu++) {
+        size_t off = 0;
+        for (unsigned pic = 1; pic <= 3; pic++) for (unsigned k = 0; k < 4; k++) { /* four slices, as its encoder makes up to 60 a second */
+            size_t n = 0;
+            if (pic == 1 && !k) memcpy(pay, head, n = sizeof head);
+            memcpy(pay + n, slice, SLICE);
+            pay[n + 4] = (uint8_t)((pic == 1 ? 19u : 1u) << 1), pay[n + 5] = 1, pay[n + 6] = k ? 0x20 : 0x80;
+            n += SLICE;
+            if (imu && k == 3) memcpy(pay + n, sei, SEI), n += SEI;
+            off += slice_record(wire + off, pic, pay, n, (uint8_t)(k | (k == 3 ? AR8030_SLICE_LAST : AR8030_SLICE_MORE)));
+        }
+        ar8030_video_stream vs;
+        sei_sink c = { 0 };
+        assert(ar8030_stream_init(&vs, on_sei_au, on_sei_damage, &c) == 0);
+        ar8030_stream_push(&vs, wire, off);
+        assert(vs.records == 12 && vs.bad_records == 0 && c.count == 3 && c.keys == 1 && c.damaged == 0);
+        assert(c.sei == 0);
+        assert(c.len[0] == sizeof head + 4u * SLICE && c.len[1] == 4u * SLICE && c.len[2] == 4u * SLICE); /* the same with and without */
+        ar8030_stream_free(&vs);
+    }
+}
+
 typedef struct { int strips, keys, damaged; uint16_t picture; uint8_t last, index; } strip_sink;
 
 static void on_test_strip(const ar8030_strip *st, const uint8_t *au, size_t len, void *vctx) {
@@ -344,6 +388,13 @@ static void test_osd_and_air_commands(void) {
     assert(p.air.low_power == 1 && p.air.encoder == 0 && p.air.paused == 1);
     assert(p.air.no_picture == 7 && p.air.not_sent == 3);
     assert(p.air.dbm > 20.9f && p.air.dbm < 21.1f);
+    assert(p.air.camera_off == 0);
+    rep[35] = 1 | 8;      /* the camera off for the heat (kestrel-air's send_period()) */
+    ar8030_osd_parser hot;
+    ar8030_osd_init(&hot);
+    assert(hot.air.camera_off == -1);
+    assert(ar8030_osd_push(&hot, rep, sizeof rep) == 0 && hot.air.camera_off == 1 && hot.air.encoder == 0 && hot.air.paused == 0);
+    rep[35] = 1 | 4;
 
     /* Type 4: the version, its last byte is the low power setting; behind it another report */
     uint8_t ver[24 + sizeof rep] = { 0xfe, 0xa5, 0, 0, 0, 1, 4, 'K', 'A' }; /* 16 << 4 */
@@ -396,6 +447,16 @@ static void test_osd_and_air_commands(void) {
     assert(p.air.videos_listed == 1 && p.air.videos == fpvos_video_list(k_videos, k_videos + sizeof k_videos - 1u));
     assert(p.air.strips_now == 1u && p.air.strips == 4u && p.air.camlock > 100.21f && p.air.camlock < 100.22f);
     assert(p.air.has == (AR8030_AIR_MAXEXP | AR8030_CAM_ROTATE | AR8030_CAM_EV | AR8030_CAM_WB | AR8030_CAM_WB_LOCK | AR8030_CAM_3DNR));
+    static const char k_fw[] = "radiofw=open8030\n"; /* its radio's firmware: the maker's instead */
+    uint8_t *fw = info + 7;
+    while (memcmp(fw, k_fw, sizeof k_fw - 1u) != 0) assert(++fw < info + all - sizeof k_fw);
+    for (int stock = 1; stock >= 0; stock--) {
+        memcpy(fw + 8, stock ? "stock\n\n\n" : "open8030", 8u);
+        const uint32_t fcrc = ar8030_crc32c_raw(info, 7u + body);
+        for (int i = 0; i < 4; i++) info[7u + body + (size_t)i] = (uint8_t)(fcrc >> (8 * i));
+        (void)ar8030_osd_push(&p, info, all);
+        assert(p.air.models == ++said && !!(p.air.has & AR8030_AIR_STOCK_RADIO) == stock);
+    }
     info[60] ^= 1u;                                 /* damaged */
     (void)ar8030_osd_push(&p, info, all);
     assert(p.air.models == said && !strcmp(p.air.model, "BETAFPV P1 Air"));
@@ -518,6 +579,7 @@ int main(void) {
     test_ldpc_encode_decode_clean_and_scrambled();
     test_video_stream_records_and_framing();
     test_video_stream_strips();
+    test_video_stream_camera_imu();
     test_osd_and_air_commands();
     printf("ar8030_codecs_test: all tests passed\n");
     return 0;

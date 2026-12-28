@@ -33,7 +33,7 @@ typedef struct {
 } fpvos_air_want;
 
 enum { FPVOS_AIR_ASK_POWER = 1, FPVOS_AIR_ASK_LOW = 2 };                     /* bits */
-enum { FPVOS_AIR_SAY_NONE = 0, FPVOS_AIR_SAY_LOW, FPVOS_AIR_SAY_HOT, FPVOS_AIR_SAY_FULL, FPVOS_AIR_SAY_WARM }; /* also on the wire to the preload */
+enum { FPVOS_AIR_SAY_NONE = 0, FPVOS_AIR_SAY_LOW, FPVOS_AIR_SAY_HOT, FPVOS_AIR_SAY_FULL, FPVOS_AIR_SAY_WARM, FPVOS_AIR_SAY_CAMERA }; /* also on the wire to the preload */
 
 typedef struct {
     fpvos_air_want want;
@@ -44,7 +44,8 @@ typedef struct {
     unsigned power_tries, low_tries;
     uint64_t power_us, low_us;
     int      told;                  /* the last FPVOS_AIR_SAY_*, also one that was not worth saying */
-    int      warm;                  /* that it gets hot has been said */
+    int      warm;                  /* that it gets hot has been said, */
+    int      camera;                /* and that its camera is off for it */
 } fpvos_air;
 
 /* Its levels in mW and dBm (kestrel-air's power_levels.h): what it has always had, what it has if it says so (fine_power), and the one for
@@ -143,6 +144,26 @@ static inline int fpvos_air_most(const fpvos_air *a, const fpvos_air_want *want,
     return gt ? level - 2 : can && can < level ? can : level;
 }
 
+/* Whether it sends at full power now, by its own measurement: more than 20 dBm, or near the most of one that has less (Ascent Lite: 19) */
+static inline int fpvos_air_full(const ar8030_air_report *r) {
+    int gt;
+    const int can = fpvos_air_can(r->model, &gt);
+    return r->low_power == 0 && r->dbm > (can && can <= 20 ? (float)can - 3.0f : 20.0f);
+}
+
+/* The setting it reports, or what that comes to with this model: an Ascent Lite set to "up to 200 mW" by another receiver says so and sends 100 */
+static inline int fpvos_air_sends(const fpvos_air *a, const ar8030_air_report *r) {
+    int gt, i = fpvos_air_level(r->power);
+    const int can = fpvos_air_can(r->model, &gt);
+    if (r->models == a->models || !can || gt || i < 0 || k_fpvos_air[i].dbm <= can) return r->power;
+    const int up_to = r->power != k_fpvos_air[i].mw;
+    while (i > 0 && k_fpvos_air[i].dbm > can) i--;
+    return k_fpvos_air[i].mw + up_to;
+}
+
+/* Whether its encoder has stopped for good, so that only another start of the camera brings the video back */
+static inline int fpvos_air_camera_gone(const ar8030_air_report *r) { return r->encoder == 0 && !r->paused && r->camera_off != 1; }
+
 static inline int fpvos_air_due(unsigned *tries, uint64_t *last, uint64_t now) {
     if (*tries >= FPVOS_AIR_TRIES || (*tries && now - *last < FPVOS_AIR_EVERY_US)) return 0;
     ++*tries;
@@ -188,7 +209,7 @@ static inline int fpvos_air_power(fpvos_air *a, const fpvos_air_want *want, cons
     a->told = is;
     if (is == FPVOS_AIR_SAY_FULL && (first || r->power <= FPVOS_AIR_LEAST_MW)) return ask; /* nothing has changed */
     *say = is;
-    *value = is == FPVOS_AIR_SAY_FULL ? r->power : is == FPVOS_AIR_SAY_HOT ? r->temp_c : 0;
+    *value = is == FPVOS_AIR_SAY_FULL ? fpvos_air_sends(a, r) : is == FPVOS_AIR_SAY_HOT ? r->temp_c : 0;
     return ask;
 }
 
@@ -197,6 +218,13 @@ static inline int fpvos_air_step(fpvos_air *a, const fpvos_air_want *want, const
                                  int *say, int *value) {
     const int ask = fpvos_air_power(a, want, r, linked, now, say, value);
     if (!a->heard || r->temp_c == AR8030_NO_TEMP) return ask;
+    if (r->camera_off != 1) a->camera = 0;
+    else if (!a->camera && *say == FPVOS_AIR_SAY_NONE) { /* from 95 C, disarmed; below 87 it switches it on again */
+        a->camera = a->warm = 1;
+        *say = FPVOS_AIR_SAY_CAMERA;
+        *value = r->temp_c;
+        return ask;
+    }
     if (r->temp_c < FPVOS_AIR_COOL_C || *say == FPVOS_AIR_SAY_HOT) a->warm = *say == FPVOS_AIR_SAY_HOT;
     if (r->temp_c < FPVOS_AIR_WARM_C || a->warm || *say != FPVOS_AIR_SAY_NONE) return ask;
     a->warm = 1;
@@ -211,6 +239,7 @@ static inline int fpvos_air_text(int say, int value, char *out, size_t cap) {
     switch (say) {
     case FPVOS_AIR_SAY_LOW: return snprintf(out, cap, "Air unit: low power until armed") > 0;
     case FPVOS_AIR_SAY_HOT: return snprintf(out, cap, "Air unit hot (%d C): low power", value) > 0;
+    case FPVOS_AIR_SAY_CAMERA: return snprintf(out, cap, "Air unit hot (%d C): camera off to cool", value) > 0;
     case FPVOS_AIR_SAY_WARM: return snprintf(out, cap, "Air unit hot (%d C): video may stop", value) > 0;
     case FPVOS_AIR_SAY_FULL: {
         /* 101, 201 ...: up to 100, 200 mW, as the link needs (kestrel-air's power_levels.h) */
