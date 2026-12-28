@@ -140,7 +140,7 @@ static void peer_locks(void) {
 
     snprintf(f, sizeof f, "%s/twotoz_analog", g_root);
     assert(mkdir(f, 0755) == 0);
-    snprintf(f, sizeof f, "%s/twotoz_analog/%s", g_root, TG_FPVOS_RAVEN_LOCK);
+    snprintf(f, sizeof f, "%s/%s", g_root, TG_FPVOS_RAVEN_LOCK);
     const int rav = open(f, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     assert(rav >= 0 && flock(rav, LOCK_EX | LOCK_NB) == 0);
     {
