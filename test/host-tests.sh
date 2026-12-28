@@ -113,3 +113,21 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload "${TG_SDK[@]}" \
 cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen -Ipreload "${TG_SDK[@]}" \
   test/fpvos_rec_test.c -o /tmp/fpvos_rec_test
 /tmp/fpvos_rec_test
+
+# Parsers of what comes over the air, fuzzed under ASan and UBSan
+cc -std=c11 -g -O1 -no-pie -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined -Iinclude \
+  service/open8030_mac.c service/open8030_dev.c service/ar8030_osd.c service/ar8030_stream.c \
+  service/ar8030_ldpc.c service/ar8030_tx.c service/ar8030_dsp_rx.c service/fpvos_reply.c \
+  test/ota_fuzz.c -lm -o /tmp/ota_fuzz
+timeout 600 /tmp/ota_fuzz
+# Transmit limits
+cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen \
+  service/ar8030_tx.c service/ar8030_dsp_rx.c service/ar8030_ldpc.c service/ar8030_osd.c \
+  service/open8030_mac.c service/open8030_dev.c service/s2_loader.c service/fpvos_tx_cal.c \
+  test/fpvos_txlimits_test.c -lm -lpthread -o /tmp/fpvos_txlimits_test
+/tmp/fpvos_txlimits_test
+# Which bridge commands may be sent again
+cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_bridge_cmd_test.c -o /tmp/fpvos_bridge_cmd_test
+/tmp/fpvos_bridge_cmd_test
+# The bench kit's scripts, with stand-ins for adb, tg, ssh and docker
+bash test/bench_scripts_test.sh
