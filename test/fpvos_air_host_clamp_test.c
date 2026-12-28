@@ -157,7 +157,7 @@ static void test_chosen_regressions(void) {
     const int n = fpvos_air_offer("Ascent Lite", 1, 0, c);
     assert(n == 2);
     assert(fpvos_air_chosen(c, n, 501) == 1);
-    assert(fpvos_air_chosen(c, n, 150) == 0);
+    assert(fpvos_air_chosen(c, n, 150) == 1); /* not a menu code: the next lower offered row */
     const int n2 = fpvos_air_offer("BETAFPV P1 Air", 1, 0, c);
     assert(fpvos_air_chosen(c, n2, 317) == 3);
 }

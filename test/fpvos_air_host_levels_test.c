@@ -103,8 +103,8 @@ static void test_offer_matrix(void) {
         assert(!memcmp(got, want, (size_t)ng * sizeof got[0]));
         for (int j = 0; j < ng; j++) {
             assert(fpvos_air_chosen(got, ng, got[j].power) == j);
-            assert(fpvos_air_chosen(got, ng, got[j].power - 1) == j);
-            if (j + 1 < ng) assert(fpvos_air_chosen(got, ng, got[j].power + 1) == j + 1);
+            if (j > 0) assert(fpvos_air_chosen(got, ng, got[j].power - 1) == j - 1);
+            if (j + 1 < ng) assert(fpvos_air_chosen(got, ng, got[j].power + 1) == j);
         }
         if (ng > 0) {
             assert(fpvos_air_chosen(got, ng, got[0].power - 1000) == 0);
