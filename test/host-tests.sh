@@ -1,7 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Host C unit tests (canonical list). CI runs this via .github/workflows/ci.yml.
 # SPDX-License-Identifier: AGPL-3.0-or-later
-if [ -z "${BASH_VERSION:-}" ]; then exec /usr/bin/env bash "$0" "$@"; fi
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
