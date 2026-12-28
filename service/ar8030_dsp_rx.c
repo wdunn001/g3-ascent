@@ -414,8 +414,8 @@ void ar8030_slot_ddc_run(const ar8030_slot_ddc *d, const ar8030_ci16 *in, ar8030
                     sr += (xr * cr + xi * ci) >> 15;
                     si += (xi * cr - xr * ci) >> 15;
                 }
-                out->i = (int16_t)sr;
-                out->q = (int16_t)si;
+                out->i = sat16((int32_t)sr);
+                out->q = sat16((int32_t)si);
                 out++;
             }
         }
