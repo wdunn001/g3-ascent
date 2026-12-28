@@ -122,8 +122,9 @@ static void test_type4_version(void) {
     assert(ar8030_osd_push(&p, ver, 21u) == 0 && p.air.low_setting == 0); /* truncated */
     ver[7] = 'X';
     assert(ar8030_osd_push(&p, ver, sizeof ver) == 0 && p.air.fine_power == 0);
-    test_fe_a5_hdr(ver, 4u, 15u, 4u); /* len < 16 */
-    assert(ar8030_osd_push(&p, ver, sizeof ver) == 0 && p.air.versions == 2u);
+    test_fe_a5_hdr(ver, 4u, 15u, 4u); /* len < 16: need byte at i+21 (low_setting) */
+    const uint32_t ver_n = p.air.versions;
+    assert(ar8030_osd_push(&p, ver, sizeof ver) == 0 && p.air.versions == ver_n);
 }
 
 int main(void) {
