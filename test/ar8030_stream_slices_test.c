@@ -123,13 +123,15 @@ static int test_loss_last_slice_and_gap_counter(void) {
     CHECK(ctx.aus == 0 && vs.keys_bad == 0);
     push_record(&vs, wire, p_pay, pp, 3u, AR8030_SLICE_LAST | 0u);
     CHECK(ctx.aus == 0 && vs.keys_bad == 1);
-    CHECK(ctx.damaged >= 1);
+    /* on_damage runs only once stream_open; keys_bad covers pre-bootstrap loss */
+    CHECK(ctx.damaged == 0 && vs.stream_open == 0);
 
     memset(&ctx, 0, sizeof ctx);
-    ar8030_stream_reset(&vs);
+    ar8030_stream_free(&vs);
+    CHECK(ar8030_stream_init(&vs, on_au, on_damage, &ctx) == 0);
     push_record(&vs, wire, key_pay, kp, 10u, AR8030_SLICE_MORE | 0u);
     push_record(&vs, wire, p_pay, pp, 12u, AR8030_SLICE_LAST | 1u);
-    CHECK(ctx.damaged >= 1);
+    CHECK(ctx.damaged == 0 && vs.keys_bad == 1);
     ar8030_stream_free(&vs);
     return 0;
 }
@@ -149,8 +151,9 @@ static int test_stale_picture_counter(void) {
     push_record(&vs, wire, key_pay, kp, 50u, 0u);
     CHECK(vs.records == 3u && ctx.aus == 1);
 
-    ar8030_stream_reset(&vs);
+    ar8030_stream_free(&vs);
     memset(&ctx, 0, sizeof ctx);
+    CHECK(ar8030_stream_init(&vs, on_au, on_damage, &ctx) == 0);
     push_record(&vs, wire, key_pay, kp, 0xfffeu, 0u);
     push_record(&vs, wire, key_pay, kp, 0xffffu, 0u);
     CHECK(vs.records == 2u && ctx.aus == 1);
@@ -213,8 +216,9 @@ static int test_oversize_input_buffer_resets(void) {
     static uint8_t chunk[4096];
     memset(chunk, 0x42, sizeof chunk);
     for (int i = 0; i < 70; i++) ar8030_stream_push(&vs, chunk, sizeof chunk);
+    /* Once in_len passes AR8030_STREAM_MAX_BUF the stream resets; later chunks can refill in_buf. */
     CHECK(vs.pic_counter == -1);
-    CHECK(vs.in_len == 0u);
+    CHECK(vs.in_len > 0u && vs.in_len <= AR8030_STREAM_MAX_BUF);
     ar8030_stream_free(&vs);
     return 0;
 }
@@ -234,15 +238,17 @@ static int test_no_slice_flags_single_record(void) {
 }
 
 static int test_reset_clears_reassembly(void) {
-    uint8_t wire[512], pay[16];
-    CHECK(ar8030_test_slice_payload(pay, sizeof pay, 1, 1) == 11u);
+    uint8_t wire[512], key_pay[64], p_pay[16];
+    const size_t kp = ar8030_test_key_payload(key_pay, sizeof key_pay);
+    CHECK(kp > 0u);
+    CHECK(ar8030_test_p_payload(p_pay, sizeof p_pay) == 11u);
     sink_t ctx = { 0 };
     ar8030_video_stream vs;
     CHECK(ar8030_stream_init(&vs, on_au, on_damage, &ctx) == 0);
-    push_record(&vs, wire, pay, 11u, 1u, AR8030_SLICE_MORE | 0u);
+    push_record(&vs, wire, key_pay, kp, 1u, AR8030_SLICE_MORE | 0u);
     ar8030_stream_reset(&vs);
-    push_record(&vs, wire, pay, 11u, 1u, AR8030_SLICE_MORE | 0u);
-    push_record(&vs, wire, pay, 11u, 1u, AR8030_SLICE_LAST | 1u);
+    push_record(&vs, wire, key_pay, kp, 1u, AR8030_SLICE_MORE | 0u);
+    push_record(&vs, wire, p_pay, 11u, 1u, AR8030_SLICE_LAST | 1u);
     CHECK(ctx.aus == 1);
     ar8030_stream_free(&vs);
     return 0;

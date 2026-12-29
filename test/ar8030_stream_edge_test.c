@@ -76,7 +76,7 @@ static int test_middle_slice_loss(void) {
     push_rec(&vs, wire, last, 11u, 4u, AR8030_SLICE_LAST | 2u);
     CHECK(ctx.aus == 0);
     push_rec(&vs, wire, key, kp, 5u, AR8030_SLICE_MORE | 0u);
-    CHECK(ctx.damaged >= 1);
+    CHECK(ctx.damaged == 0 && vs.keys_bad == 1);
     CHECK(ctx.aus == 0 || ctx.keys == 0);
     ar8030_stream_free(&vs);
     return 0;
