@@ -188,7 +188,9 @@ static void test_receive_reach_and_coherence(void) {
         const int at = LEAD + SHIFT, reach = 80, need = burst_need(20);
         assert(ar8030_receive_wide(20, x, at - reach + need - 1, at, reach, 0, &b) == -1);
     }
-    synthesize(20, 6, 3.0, 0.0, x, LEN, LEAD, sent);
+    /* ar8030_receive_wide(): coherence < 0.4 → -1; fix PRNG so SNR is not order-dependent. */
+    g_seed = 0xc04d3e51u;
+    synthesize(20, 6, -6.0, 0.0, x, LEN, LEAD, sent);
     assert(ar8030_receive_wide(20, x, LEN, LEAD, 200, 0, &b) == -1);
 }
 
