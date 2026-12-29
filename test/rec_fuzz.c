@@ -1,7 +1,9 @@
 /*
- * rec_fuzz.c — deterministic fuzz of the recorder container writer (mov_write.c) and its H.264 inputs, under ASan/UBSan.
+ * rec_fuzz.c — deterministic ASan/UBSan fuzz of the H.265 0x80 record path the mod actually uses.
  *
- * Each access unit is built with valid start codes, then sometimes damaged. Paths are counted and must all be reached.
+ * Goggles 3 session .MOV files are written by DJI's media service (preload/record.c); this tree has no in-repo
+ * MP4/MOV container writer. Link video is H.265 in 0x80 records, framed in service/ar8030_stream.c for decode and
+ * display (what the recorder captures). Each input is heap-allocated to its exact length.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -10,28 +12,24 @@
 #endif
 #undef NDEBUG
 #include <assert.h>
-#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
-#include "mov_write.h"
+#include "ar8030_stream.h"
 
-#define ROUNDS 2500u
+#define ROUNDS 3000u
 
 static uint32_t g_rng;
 static struct {
-    unsigned begin_avc, begin_jpeg, begin_fail;
-    unsigned pic_ok, pic_none, pic_err;
-    unsigned end_ok, end_fail, drop;
-    unsigned again_jpeg, again_reject;
-    unsigned sets_chain;
-    unsigned avc_key_idr, avc_key_p, avc_key_none;
-    unsigned proto_sps, proto_pps;
-    unsigned high_profile;
-    unsigned sei_only;
-    unsigned p_after_idr;
+    unsigned fuzz_push;
+    unsigned val_ok, val_hdr, val_len, val_short, val_trailer, val_xor;
+    unsigned aus, strips, damage_cb;
+    unsigned bad_records, keys_bad_max;
+    unsigned au_grew, in_grew, overflow_reset;
+    unsigned multi_slice, pic_gap, keys_wait;
+    unsigned strip_frames;
+    unsigned tlv_ok;
 } g_hit;
 
 static uint32_t rnd(uint32_t n)
@@ -47,43 +45,12 @@ static void fill(uint8_t *b, size_t n)
     for (size_t i = 0; i < n; i++) b[i] = (uint8_t)rnd(256);
 }
 
-static void sc(uint8_t *b, size_t *n, const uint8_t *pay, size_t plen)
+static uint8_t *exact(const uint8_t *b, size_t n)
 {
-    b[(*n)++] = 0;
-    b[(*n)++] = 0;
-    b[(*n)++] = 1;
-    memcpy(b + *n, pay, plen);
-    *n += plen;
-}
-
-/* Minimal SPS/PPS/IDR/P slice set; profile byte at pay[1] for high-profile colr branch */
-static size_t make_au(uint8_t *b, size_t cap, int profile, int with_idr, int with_p, int extra_nals)
-{
-    static const uint8_t pps[] = { 0x68, 0xce, 0x3c, 0x80 };
-    uint8_t              sps[] = { 0x67, (uint8_t)profile, 0x42, 0x1f, 0x96, 0x54, 0x05, 0x01 };
-    uint8_t              idr[] = { 0x65, 0x88, 0x84, 0x21, 0x09 };
-    uint8_t              psl[] = { 0x41, 0x9a, 0x24, 0x6c, 0x0f, 0x16 };
-    size_t               n = 0;
-    if (cap < 64) return 0;
-    sc(b, &n, sps, sizeof sps);
-    sc(b, &n, pps, sizeof pps);
-    if (with_idr) sc(b, &n, idr, sizeof idr);
-    if (with_p) sc(b, &n, psl, sizeof psl);
-    for (int k = 0; k < extra_nals; k++) {
-        uint8_t sei[] = { 0x06, 0x05, (uint8_t)rnd(256), (uint8_t)rnd(256) };
-        sc(b, &n, sei, sizeof sei);
-    }
-    if (rnd(8) == 0 && n + 4 < cap) { /* 4-byte start code */
-        b[n++] = 0;
-        b[n++] = 0;
-        b[n++] = 0;
-        b[n++] = 1;
-        if (n + 2 <= cap) {
-            b[n++] = 0x09;
-            b[n++] = 0xf0;
-        }
-    }
-    return n < cap ? n : cap - 1;
+    uint8_t *p = malloc(n ? n : 1u);
+    assert(p);
+    if (n) memcpy(p, b, n);
+    return p;
 }
 
 static size_t damage(uint8_t *b, size_t n)
@@ -94,223 +61,390 @@ static size_t damage(uint8_t *b, size_t n)
     return n;
 }
 
-static char *tmp_path(void)
+static void le32w(uint8_t *p, uint32_t v)
 {
-    char *p = strdup("/tmp/recfuzz-XXXXXX");
-    assert(p);
-    assert(mkstemp(p) >= 0);
-    return p;
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
 }
 
-static void unlink_path(char *p)
+static void le16w(uint8_t *p, uint32_t v)
 {
-    if (p) {
-        unlink(p);
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static uint32_t payload_xor(const uint8_t *pay, size_t pay_len)
+{
+    uint32_t x = 0u;
+    const size_t full = pay_len & ~(size_t)3u;
+    for (size_t i = 0; i < pay_len; i++) {
+        const unsigned shift = (unsigned)(8u * (i & 3u));
+        x ^= (uint32_t)pay[i] << (i < full ? shift : 0u);
+    }
+    return x;
+}
+
+/* Valid record at h[0]==0x80 (no 00 00 01 prefix). ext may hold a kind-2 XOR TLV. */
+static size_t pack_record(uint8_t *h, uint16_t pic, const uint8_t *pay, size_t pay_len, size_t ext, uint8_t slice_byte,
+                          int times_k)
+{
+    memset(h, 0, AR8030_REC_HEADER_LEN + ext + pay_len + 4u);
+    h[0] = AR8030_REC_HEADER_MAGIC;
+    le32w(h + 4, (uint32_t)pay_len);
+    le16w(h + 12, pic);
+    h[31] = (uint8_t)ext;
+    h[AR8030_REC_SLICE] = slice_byte;
+    if (times_k) {
+        h[AR8030_REC_TAG] = 'K';
+        h[AR8030_REC_FEATURES] = AR8030_FEATURE_TIMES;
+        memcpy(h + AR8030_REC_PTS, "\1\2\3\4\5\6\7\10", 8);
+        le16w(h + AR8030_REC_T_ENCODED, 100u);
+        le16w(h + AR8030_REC_T_QUEUED, 50u);
+    }
+    if (ext >= 6u) {
+        h[AR8030_REC_HEADER_LEN] = 6u;
+        h[AR8030_REC_HEADER_LEN + 1u] = 2u;
+        le32w(h + AR8030_REC_HEADER_LEN + 2u, payload_xor(pay, pay_len));
+    }
+    unsigned sum = 0u;
+    for (size_t i = 2u; i < AR8030_REC_HEADER_LEN; i++) sum += h[i];
+    h[1] = (uint8_t)sum;
+    memcpy(h + AR8030_REC_HEADER_LEN + ext, pay, pay_len);
+    memcpy(h + AR8030_REC_HEADER_LEN + ext + pay_len, "\xee\x29\x55\x9f", 4u);
+    return AR8030_REC_HEADER_LEN + ext + pay_len + 4u;
+}
+
+static size_t wire_record(uint8_t *out, uint16_t pic, const uint8_t *pay, size_t pay_len, size_t ext, uint8_t slice_byte,
+                          int times_k)
+{
+    out[0] = out[1] = 0;
+    out[2] = 1;
+    const size_t n = pack_record(out + 3, pic, pay, pay_len, ext, slice_byte, times_k);
+    return 3u + n;
+}
+
+static void push_exact(ar8030_video_stream *vs, const uint8_t *data, size_t len)
+{
+    for (size_t at = 0; at < len;) {
+        const size_t take = rnd(5) ? len - at : 1u + rnd((uint32_t)(len - at));
+        uint8_t *p = exact(data + at, take);
+        ar8030_stream_push(vs, p, take);
         free(p);
+        g_hit.fuzz_push++;
+        at += take;
     }
 }
 
-static void touch_key(const uint8_t *p, size_t n)
+static volatile unsigned g_sink;
+static void on_au(const uint8_t *au, size_t len, int key, void *ctx)
 {
-    int k = mov_avc_key(p, n);
-    if (k == 1) g_hit.avc_key_idr++;
-    else if (k == 0)
-        g_hit.avc_key_p++;
-    else
-        g_hit.avc_key_none++;
+    (void)ctx;
+    assert(len >= 4u && au[0] == 0u && au[1] == 0u && au[2] == 0u && au[3] == 1u);
+    for (size_t i = 0; i < len; i++) g_sink += au[i];
+    g_hit.aus++;
+    (void)key;
 }
 
-static void run_avc_round(void)
+static void on_damage(void *ctx)
 {
-    uint8_t pay[4096];
-    char   *path = tmp_path();
-    unlink(path);
-    mov_t m;
-    const int w = (int)(2 + rnd(400));
-    const int h = (int)(2 + rnd(400));
-    if (mov_begin(&m, path, MOV_AVC, w, h, 60000u)) {
-        g_hit.begin_fail++;
-        unlink_path(path);
-        return;
-    }
-    g_hit.begin_avc++;
-    int profiles[] = { 0x42, 100, 122 };
-    int prof = profiles[rnd(3)];
-    if (prof != 0x42) g_hit.high_profile++;
-    size_t n = make_au(pay, sizeof pay, prof, 1, (int)rnd(2), (int)rnd(4));
-    n = damage(pay, n);
-    uint8_t *exact = malloc(n);
-    assert(exact);
-    memcpy(exact, pay, n);
-    touch_key(exact, n);
-    const int r = mov_picture(&m, exact, n);
-    if (r == 1)
-        g_hit.pic_ok++;
-    else if (r == 0)
-        g_hit.pic_none++;
-    else if (errno == EPROTO)
-        g_hit.proto_sps++;
-    else
-        g_hit.pic_err++;
-    free(exact);
-    if (r == 1 && !rnd(3)) {
-        n = make_au(pay, sizeof pay, prof, 0, 1, 0);
-        n = damage(pay, n);
-        if (mov_picture(&m, pay, n) == 1) g_hit.p_after_idr++;
-    }
-    if (!rnd(6)) {
-        uint8_t sps2[] = { 0x00, 0x00, 0x01, 0x67, 0xff, 0x42, 0x1f, 0x96, 0x54 };
-        if (mov_picture(&m, sps2, sizeof sps2) < 0 && errno == EPROTO) g_hit.proto_sps++;
-    }
-    if (!rnd(7)) {
-        uint8_t pps2[] = { 0, 0, 1, 0x68, 0xff, 0xce, 0x3c, 0x80 };
-        if (mov_picture(&m, pps2, sizeof pps2) < 0 && errno == EPROTO) g_hit.proto_pps++;
-    }
-    if (!rnd(5)) {
-        uint8_t param_only[32];
-        size_t  pn = make_au(param_only, sizeof param_only, 0x42, 0, 0, 0);
-        if (mov_picture(&m, param_only, pn) == 0) g_hit.pic_none++;
-    }
-    if (!rnd(8)) {
-        uint8_t sei[] = { 0, 0, 1, 0x06, 0x01, 0x02 };
-        if (mov_picture(&m, sei, sizeof sei) == 0) g_hit.sei_only++;
-    }
-    if (mov_end(&m) == 0)
-        g_hit.end_ok++;
-    else
-        g_hit.end_fail++;
-    unlink_path(path);
+    (void)ctx;
+    g_hit.damage_cb++;
 }
 
-static void run_jpeg_round(void)
+static void on_strip(const ar8030_strip *st, const uint8_t *au, size_t len, void *ctx)
 {
-    uint8_t pay[2048];
-    char   *path = tmp_path();
-    unlink(path);
-    mov_t m;
-    if (mov_begin(&m, path, MOV_JPEG, 1280, 720, 30000u)) {
-        g_hit.begin_fail++;
-        unlink_path(path);
-        return;
-    }
-    g_hit.begin_jpeg++;
-    fill(pay, sizeof pay);
-    pay[0] = 0xff;
-    pay[1] = (uint8_t)(rnd(2) ? 0xd8 : 0xd9);
-    const size_t n = damage(pay, 64u + rnd(400));
-    if (mov_picture(&m, pay, n) == 1) g_hit.pic_ok++;
-    if (!rnd(2) && mov_again(&m) == 1) g_hit.again_jpeg++;
-    if (mov_end(&m) == 0) g_hit.end_ok++;
-    else g_hit.end_fail++;
-    unlink_path(path);
+    (void)ctx;
+    assert(len >= 4u && st->index < AR8030_STRIPS_MAX);
+    for (size_t i = 0; i < len; i++) g_sink += au[i];
+    g_hit.strips++;
+    if (st->last) g_hit.strip_frames++;
 }
 
-static void run_chain(void)
+static void note_caps(const ar8030_video_stream *vs)
 {
-    char *a = tmp_path(), *b = tmp_path();
-    unlink(a);
-    unlink(b);
-    mov_t first, second;
-    uint8_t pay[512];
-    const size_t n = make_au(pay, sizeof pay, 0x42, 1, 0, 0);
-    assert(mov_begin(&first, a, MOV_AVC, 640, 480, 60000u) == 0);
-    g_hit.begin_avc++;
-    assert(mov_picture(&first, pay, n) == 1);
-    g_hit.pic_ok++;
-    assert(mov_end(&first) == 0);
-    g_hit.end_ok++;
-    assert(mov_begin(&second, b, MOV_AVC, 640, 480, 60000u) == 0);
-    g_hit.begin_avc++;
-    mov_sets(&second, &first);
-    g_hit.sets_chain++;
-    assert(mov_picture(&second, pay, n) == 1);
-    g_hit.pic_ok++;
-    assert(mov_end(&second) == 0);
-    g_hit.end_ok++;
-    unlink_path(a);
-    unlink_path(b);
+    if (vs->au_cap >= 8192u) g_hit.au_grew++;
+    if (vs->in_cap >= 65536u) g_hit.in_grew++;
+    if (vs->keys_bad >= AR8030_KEYS_WAIT) g_hit.keys_wait++;
+    if ((unsigned)vs->keys_bad > g_hit.keys_bad_max) g_hit.keys_bad_max = (unsigned)vs->keys_bad;
 }
 
 static void boundaries(void)
 {
-    mov_t m;
-    char  tmpl[] = "/tmp/recb-XXXXXX";
-    assert(mkstemp(tmpl) >= 0);
-    unlink(tmpl);
-    assert(mov_begin(&m, tmpl, MOV_AVC, 0, 0, 60000u) < 0 && errno == EINVAL);
-    assert(mov_begin(&m, tmpl, MOV_AVC, 640, 480, 0u) < 0 && errno == EINVAL);
-    assert(mov_begin(&m, tmpl, MOV_JPEG, 640, 480, 60000u) == 0);
-    assert(mov_again(&m) < 0);
-    g_hit.again_reject++;
-    mov_drop(&m);
-    unlink(tmpl);
-    assert(mov_avc_key(NULL, 0) == -1);
-    uint8_t big[MOV_PS_MAX + 8];
-    big[0] = big[1] = 0;
-    big[2] = 1;
-    memset(big + 3, 0x67, MOV_PS_MAX + 4);
-    assert(mov_begin(&m, tmpl, MOV_AVC, 320, 240, 60000u) == 0);
-    assert(mov_picture(&m, big, sizeof big) < 0 && errno == EPROTO);
-    g_hit.proto_sps++;
-    mov_drop(&m);
-    unlink(tmpl);
+    uint8_t  h[128];
+    unsigned sum;
+    memset(h, 0, sizeof h);
+    assert(ar8030_record_validate(h, 4) == -1);
+    g_hit.val_hdr++;
+
+    memset(h, 0, AR8030_REC_HEADER_LEN + 4u);
+    h[0] = AR8030_REC_HEADER_MAGIC;
+    le32w(h + 4, AR8030_STREAM_MAX_BUF);
+    sum = 0;
+    for (size_t i = 2; i < AR8030_REC_HEADER_LEN; i++) sum += h[i];
+    h[1] = (uint8_t)sum;
+    assert(ar8030_record_validate(h, AR8030_REC_HEADER_LEN + 4) == -2);
+    g_hit.val_len++;
+
+    memset(h, 0, sizeof h);
+    h[0] = AR8030_REC_HEADER_MAGIC;
+    le32w(h + 4, 8);
+    sum = 0;
+    for (size_t i = 2; i < AR8030_REC_HEADER_LEN; i++) sum += h[i];
+    h[1] = (uint8_t)sum;
+    assert(ar8030_record_validate(h, AR8030_REC_HEADER_LEN) == -3);
+    g_hit.val_short++;
+
+    memset(h, 0, sizeof h);
+    h[0] = AR8030_REC_HEADER_MAGIC;
+    le32w(h + 4, 4);
+    sum = 0;
+    for (size_t i = 2; i < AR8030_REC_HEADER_LEN; i++) sum += h[i];
+    h[1] = (uint8_t)sum;
+    memset(h + AR8030_REC_HEADER_LEN, 0xaa, 4);
+    memset(h + AR8030_REC_HEADER_LEN + 4, 0x00, 4);
+    assert(ar8030_record_validate(h, AR8030_REC_HEADER_LEN + 8) == -4);
+    g_hit.val_trailer++;
+
+    uint8_t pay[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    const size_t rec_len = pack_record(h, 1, pay, sizeof pay, 6u, 0, 0);
+    h[AR8030_REC_HEADER_LEN + 2] ^= 1u;
+    assert(ar8030_record_validate(h, rec_len) == -5);
+    g_hit.val_xor++;
+
+    (void)pack_record(h, 1, pay, sizeof pay, 6u, 0, 0);
+    assert(ar8030_record_validate(h, rec_len) == 0);
+    g_hit.val_ok++;
+    g_hit.tlv_ok++;
 }
 
-static void regression_short_nal_at_end(void)
+/* Truncated NAL after start code only: must not read past the buffer (regression guard). */
+static void regression_truncated_unit(void)
 {
-    /* Truncated buffer right after start code: nal() must not read past n */
-    uint8_t b[] = { 0, 0, 1 };
-    assert(mov_avc_key(b, sizeof b) == -1);
-    mov_t m;
-    char  tmpl[] = "/tmp/recr-XXXXXX";
-    assert(mkstemp(tmpl) >= 0);
-    unlink(tmpl);
-    assert(mov_begin(&m, tmpl, MOV_AVC, 320, 240, 60000u) == 0);
-    assert(mov_picture(&m, b, sizeof b) == 0);
-    g_hit.sei_only++;
-    mov_drop(&m);
-    unlink(tmpl);
+    uint8_t pay[] = { 0, 0, 1 };
+    uint8_t wire[256];
+    const size_t wn = wire_record(wire, 1, pay, sizeof pay, 0, AR8030_SLICE_LAST, 0);
+    ar8030_video_stream vs;
+    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    push_exact(&vs, wire, wn);
+    note_caps(&vs);
+    ar8030_stream_free(&vs);
+}
+
+static void scenario_large_au(void)
+{
+    static uint8_t pay[90000];
+    static uint8_t wire[91000];
+    size_t pn = 0;
+    pay[pn++] = 0;
+    pay[pn++] = 0;
+    pay[pn++] = 0;
+    pay[pn++] = 1;
+    pay[pn++] = (32u << 1);
+    pay[pn++] = 1;
+    pay[pn++] = 0x0c;
+    pay[pn++] = 0;
+    pay[pn++] = 0;
+    pay[pn++] = 0;
+    pay[pn++] = 1;
+    pay[pn++] = (19u << 1);
+    pay[pn++] = 1;
+    pay[pn++] = 0x80;
+    memset(pay + pn, 0x42, sizeof pay - pn);
+    pn = sizeof pay;
+    const size_t wn = wire_record(wire, 1, pay, pn, 6u, AR8030_SLICE_LAST, 1);
+    ar8030_video_stream vs;
+    const unsigned aus0 = g_hit.aus;
+    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    const size_t cap0 = vs.au_cap;
+    push_exact(&vs, wire, wn);
+    assert(vs.au_cap > cap0 && vs.au_cap >= 8192u);
+    g_hit.au_grew++;
+    assert(g_hit.aus > aus0);
+    note_caps(&vs);
+    ar8030_stream_free(&vs);
+}
+
+static void scenario_overflow_reset(void)
+{
+    ar8030_video_stream vs;
+    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    vs.pic_counter = 7;
+    /* Start code then payload with no closing start code: bytes accumulate in in_buf until cap. */
+    enum { CHUNK = 4096u, NCHUNK = (AR8030_STREAM_MAX_BUF / CHUNK) + 8u };
+    uint8_t chunk[CHUNK];
+    memset(chunk, 0xff, sizeof chunk);
+    chunk[0] = 0;
+    chunk[1] = 0;
+    chunk[2] = 1;
+    chunk[3] = 0x7e;
+    for (unsigned i = 0; i < NCHUNK; i++) {
+        uint8_t *p = exact(chunk, sizeof chunk);
+        ar8030_stream_push(&vs, p, sizeof chunk);
+        free(p);
+    }
+    assert(vs.pic_counter == -1 && vs.in_len <= 2u);
+    g_hit.overflow_reset++;
+    ar8030_stream_free(&vs);
+}
+
+static void scenario_multi_slice(void)
+{
+    static uint8_t wire[32 * 300];
+    uint8_t first[] = { 0, 0, 0, 1, 32u << 1, 1, 0x44, 0, 0, 0, 1, 19u << 1, 1, 0x80, 0x66 };
+    uint8_t rest[] = { 0, 0, 0, 1, 19u << 1, 1, 0x40, 0x66 };
+    size_t off = 0;
+    for (unsigned k = 0; k < 32u; k++) {
+        const uint8_t sl = (uint8_t)(k | (k == 31u ? AR8030_SLICE_LAST : AR8030_SLICE_MORE));
+        off += wire_record(wire + off, 1, k ? rest : first, k ? sizeof rest : sizeof first, 6u, sl, 0);
+    }
+    ar8030_video_stream vs;
+    const unsigned aus0 = g_hit.aus;
+    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    push_exact(&vs, wire, off);
+    assert(g_hit.aus == aus0 + 1u);
+    g_hit.multi_slice++;
+    ar8030_stream_free(&vs);
+}
+
+static void scenario_pic_gap(void)
+{
+    static const uint8_t key[] = { 0, 0, 0, 1, 32u << 1, 1, 0x0c, 0, 0, 0, 1, 19u << 1, 1, 0x80, 0x55 };
+    uint8_t p[] = { 0, 0, 0, 1, 1u << 1, 1, 0x80, 0x55 };
+    uint8_t wire[512];
+    size_t off = wire_record(wire, 1, key, sizeof key, 0, AR8030_SLICE_LAST, 0);
+    off += wire_record(wire + off, 10, p, sizeof p, 0, AR8030_SLICE_LAST, 0);
+    ar8030_video_stream vs;
+    const unsigned dmg0 = g_hit.damage_cb;
+    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    push_exact(&vs, wire, off);
+    assert(g_hit.damage_cb > dmg0);
+    g_hit.pic_gap++;
+    ar8030_stream_free(&vs);
+}
+
+static void scenario_keys_wait(void)
+{
+    uint8_t idr_only[] = { 0, 0, 0, 1, 19u << 1, 1, 0x80, 0xaa, 0xbb };
+    uint8_t key[] = { 0, 0, 0, 1, 32u << 1, 1, 0x0c, 0, 0, 0, 1, 19u << 1, 1, 0x80, 0xcc };
+    uint8_t wire[512];
+    size_t off = wire_record(wire, 1, idr_only, sizeof idr_only, 0, AR8030_SLICE_LAST, 0);
+    off += wire_record(wire + off, 2, key, sizeof key, 0, AR8030_SLICE_LAST, 0);
+    ar8030_video_stream vs;
+    const unsigned aus0 = g_hit.aus;
+    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    push_exact(&vs, wire, off);
+    assert(vs.keys_bad >= AR8030_KEYS_WAIT && g_hit.aus > aus0);
+    g_hit.keys_wait++;
+    ar8030_stream_free(&vs);
+}
+
+static void scenario_strips(void)
+{
+    static const uint8_t key[] = { 0, 0, 0, 1, 32u << 1, 1, 0x0c, 0, 0, 0, 1, 19u << 1, 1, 0x80, 0xa5 };
+    static const uint8_t p[] = { 0, 0, 0, 1, 1u << 1, 1, 0x80, 0x5a };
+    uint8_t wire[1024];
+    size_t off = 0;
+    (void)p;
+    off += wire_record(wire, 1, key, sizeof key, 0, (uint8_t)(AR8030_SLICE_STRIP | AR8030_SLICE_LAST), 1);
+    ar8030_video_stream vs;
+    const unsigned st0 = g_hit.strips;
+    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    vs.on_strip = on_strip;
+    push_exact(&vs, wire, off);
+    assert(g_hit.strips > st0 && g_hit.strip_frames);
+    ar8030_stream_free(&vs);
+}
+
+static void scenario_bad_record(void)
+{
+    uint8_t p[] = { 0, 0, 0, 1, 1u << 1, 1, 0x80, 0x11 };
+    uint8_t wire[600];
+    const size_t w1 = wire_record(wire, 1, p, sizeof p, 0, AR8030_SLICE_LAST, 0);
+    const size_t w2 = wire_record(wire + w1, 2, p, sizeof p, 0, AR8030_SLICE_LAST, 0);
+    wire[w1 + 3u + AR8030_REC_HEADER_LEN + 2u] ^= 1u;
+    ar8030_video_stream vs;
+    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    push_exact(&vs, wire, w1 + w2);
+    assert(vs.bad_records != 0);
+    g_hit.bad_records++;
+    ar8030_stream_free(&vs);
+}
+
+static size_t make_fuzz_pay(uint8_t *pay, size_t cap)
+{
+    static const uint8_t k_types[] = { 1, 19, 32, 33, 34, 35, 39, 40 };
+    size_t n = 0;
+    for (unsigned units = 1u + rnd(5); units && n + 8 < cap; units--) {
+        const uint8_t head[] = { 0, 0, 1, (uint8_t)(k_types[rnd(sizeof k_types / sizeof *k_types)] << 1), 1, (uint8_t)rnd(256) };
+        const size_t cut = rnd(8) ? sizeof head : 1u + rnd((uint32_t)sizeof head);
+        memcpy(pay + n, head, cut);
+        n += cut;
+        const size_t more = rnd(40);
+        if (n + more < cap) {
+            fill(pay + n, more);
+            n += more;
+        }
+    }
+    return n ? n : 8u;
+}
+
+static void fuzz_round(void)
+{
+    uint8_t pay[4096];
+    uint8_t wire[8192];
+    const size_t pn = make_fuzz_pay(pay, sizeof pay);
+    const size_t ext = rnd(3) ? 6u : 0u;
+    const uint16_t pic = (uint16_t)rnd(65536);
+    size_t wn = wire_record(wire, pic, pay, pn, ext, (uint8_t)(rnd(2) ? AR8030_SLICE_LAST : AR8030_SLICE_MORE), rnd(2));
+    wn = damage(wire, wn);
+    ar8030_video_stream vs;
+    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    if (rnd(8) == 0) vs.on_strip = on_strip;
+    if (wn > 3u) {
+        uint8_t *r = exact(wire + 3, wn - 3u);
+        if (ar8030_record_validate(r, wn - 3u) == 0) {
+            g_hit.val_ok++;
+            if (ext) g_hit.tlv_ok++;
+        }
+        free(r);
+    }
+    push_exact(&vs, wire, wn);
+    note_caps(&vs);
+    ar8030_stream_free(&vs);
 }
 
 int main(void)
 {
     static const uint32_t k_seeds[] = { 1u, 0xc0ffee00u, 0xdeadbeefu };
     boundaries();
-    regression_short_nal_at_end();
+    regression_truncated_unit();
+    scenario_large_au();
+    scenario_overflow_reset();
+    scenario_multi_slice();
+    scenario_pic_gap();
+    scenario_keys_wait();
+    scenario_strips();
+    scenario_bad_record();
+
     for (size_t s = 0; s < sizeof k_seeds / sizeof *k_seeds; s++) {
         g_rng = k_seeds[s];
-        for (unsigned r = 0; r < ROUNDS; r++) {
-            if (rnd(5) == 0)
-                run_jpeg_round();
-            else
-                run_avc_round();
-            if (!rnd(128)) run_chain();
-            if (!rnd(256)) {
-                char *path = tmp_path();
-                unlink(path);
-                mov_t m;
-                if (mov_begin(&m, path, MOV_AVC, 64, 64, 1000u) == 0) {
-                    g_hit.begin_avc++;
-                    mov_drop(&m);
-                    g_hit.drop++;
-                }
-                unlink_path(path);
-            }
-        }
+        for (unsigned r = 0; r < ROUNDS; r++) fuzz_round();
     }
-    printf("rec_fuzz: begin avc %u jpeg %u fail %u, pic ok %u none %u err %u, end ok %u fail %u drop %u, "
-           "again jpeg %u reject %u, sets %u, avc_key idr %u p %u none %u, proto sps %u pps %u, high %u sei %u p2 %u\n",
-           g_hit.begin_avc, g_hit.begin_jpeg, g_hit.begin_fail, g_hit.pic_ok, g_hit.pic_none, g_hit.pic_err,
-           g_hit.end_ok, g_hit.end_fail, g_hit.drop, g_hit.again_jpeg, g_hit.again_reject, g_hit.sets_chain,
-           g_hit.avc_key_idr, g_hit.avc_key_p, g_hit.avc_key_none, g_hit.proto_sps, g_hit.proto_pps, g_hit.high_profile,
-           g_hit.sei_only, g_hit.p_after_idr);
-    assert(g_hit.begin_avc && g_hit.begin_jpeg);
-    assert(g_hit.pic_ok && g_hit.end_ok);
-    assert(g_hit.again_jpeg && g_hit.sets_chain);
-    assert(g_hit.avc_key_idr && g_hit.avc_key_p && g_hit.avc_key_none);
-    assert(g_hit.proto_sps && g_hit.proto_pps && g_hit.high_profile);
-    assert(g_hit.sei_only && g_hit.pic_none);
-    assert(g_hit.p_after_idr || g_hit.pic_ok > 100u);
+
+    printf("rec_fuzz: fuzz %u val ok %u hdr %u len %u short %u trailer %u xor %u tlv %u, "
+           "au %u strip %u damage %u badrec %u keys_bad %u, au_grew %u in_grew %u overflow %u, "
+           "multi %u gap %u keys_wait %u strip_frames %u\n",
+           g_hit.fuzz_push, g_hit.val_ok, g_hit.val_hdr, g_hit.val_len, g_hit.val_short, g_hit.val_trailer, g_hit.val_xor,
+           g_hit.tlv_ok, g_hit.aus, g_hit.strips, g_hit.damage_cb, g_hit.bad_records, g_hit.keys_bad_max, g_hit.au_grew,
+           g_hit.in_grew, g_hit.overflow_reset, g_hit.multi_slice, g_hit.pic_gap, g_hit.keys_wait, g_hit.strip_frames);
+
+    assert(g_hit.val_hdr && g_hit.val_len && g_hit.val_short && g_hit.val_trailer && g_hit.val_xor && g_hit.val_ok);
+    assert(g_hit.tlv_ok && g_hit.aus && g_hit.au_grew && g_hit.overflow_reset);
+    assert(g_hit.multi_slice && g_hit.pic_gap && g_hit.keys_wait && g_hit.strip_frames);
+    assert(g_hit.bad_records && g_hit.damage_cb);
+    assert(g_hit.fuzz_push > ROUNDS * 3u);
     puts("rec_fuzz: ok");
     return 0;
 }
