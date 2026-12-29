@@ -3,7 +3,8 @@
  *
  * This program is also the receiver: started as `join --session ...` it takes the next step of $TEST_STEPS, one letter
  * per start: L the air unit is lost, C crash, R the radio does not start, V no 1080p,
- * M the air unit was told to go to CH 24, N nothing heard, S run until SIGTERM.
+ * M the air unit was told to go to CH 24, N nothing heard, T a setting has changed, P the same after the air unit took us
+ * (it writes the pair file then), Q a crash after that, S run until SIGTERM.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -57,7 +58,14 @@ static int receiver(void) {
     note(getenv("TEST_BIND") ? 'b' : 'j');
     if (step == 'R') return FPVOS_END_RADIO;
     assert(fpvos_radio_load(NULL, &g_stop) == 0);
-    if (step == 'C') { signal(SIGSEGV, SIG_DFL); raise(SIGSEGV); }
+    if (step == 'P' || step == 'Q') { /* as join_pair_save() */
+        char to[200], tmp[210];
+        snprintf(to, sizeof to, "%s/pair", getenv("TG_DATA_DIR"));
+        snprintf(tmp, sizeof tmp, "%s.new", to);
+        FILE *f = fopen(tmp, "w");
+        assert(f && fputs("ground 01020304\nair 05060708\n", f) >= 0 && fclose(f) == 0 && rename(tmp, to) == 0);
+    }
+    if (step == 'C' || step == 'Q') { signal(SIGSEGV, SIG_DFL); raise(SIGSEGV); }
     while (step == 'S' && !g_stop) usleep(1000);
     assert(fpvos_radio_stock() == 0);
     if (step == 'M') {
@@ -68,6 +76,7 @@ static int receiver(void) {
         return FPVOS_END_MOVED;
     }
     if (step == 'N') return FPVOS_END_NO_AIR_UNIT;
+    if (step == 'T' || step == 'P') return FPVOS_END_SETTING;
     return step == 'L' ? FPVOS_END_LOST : step == 'V' ? FPVOS_END_NO_MODE : FPVOS_END_STOPPED;
 }
 
@@ -172,6 +181,17 @@ int main(int argc, char **argv) {
     until("blsjl");
     close(open(leave, O_WRONLY | O_CREAT, 0644));
     assert(end(pid) == 0 && !strcmp(events(), "blsjls") && !has(TG_FPVOS_LEAVE_FILE));
+
+    /* Taken, and then the receiver has to begin anew: for a setting (each air unit has its own), or because it crashed. The air unit has left
+     * pairing mode, so a receiver that pairs would wait for it for good. Until it was taken it goes on pairing */
+    pid = start("TPS");
+    until("blsblsjl");
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0 && !strcmp(events(), "blsblsjls"));
+    pid = start("TQS"); /* the same air unit once more */
+    until("blsbljl");
+    kill(pid, SIGTERM);
+    assert(end(pid) == 0 && !strcmp(events(), "blsbljls"));
     g_pair = 0;
     f = fopen(p, "w"); /* a channel the list does not have: the default */
     assert(f && fputs("channel=3\n", f) >= 0 && fclose(f) == 0);

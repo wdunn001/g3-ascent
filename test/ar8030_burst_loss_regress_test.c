@@ -1,4 +1,5 @@
 /*
+<<<<<<< HEAD
  * ar8030_burst_loss_regress_test.c — regressions for wiped/muted symbols and synthesis order
  * (expectations from fpvos_burst.h / ar8030_burst.h contracts).
  *
@@ -17,6 +18,19 @@ static void hang_fail(int sig) {
 
 #include "ar8030_burst.h"
 #include "ar8030_rx_wide.h"
+=======
+ * ar8030_burst_loss_regress_test.c — bursts with symbols wiped out: nothing of a wiped one reaches the
+ * soft values, and MCS 6 still decodes.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+#include "ar8030_burst.h"
+#include "ar8030_rx_wide.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+>>>>>>> origin/main
 
 enum { L = AR8030_LDPC_N, LEAD = 2048, LEN = LEAD + 27 * 2176 + 512, WORDS = AR8030_BURST_WORDS, PACKED = FPVOS_BURST_PAIRS * 7 * 64 };
 
@@ -30,8 +44,11 @@ enum { L = AR8030_LDPC_N, LEAD = 2048, LEN = LEAD + 27 * 2176 + 512, WORDS = AR8
 
 int burst_test_make(const ar8030_burst_tables *t, int mcs, int which, double snr_db, double carrier, double loud, uint32_t seed,
                     ar8030_ci16 (*x)[2], uint8_t (*sent)[L]);
+<<<<<<< HEAD
 int burst_test_moving(const ar8030_burst_tables *t, int mcs, double size, double snr_db, int gone, uint32_t seed, ar8030_ci16 (*x)[2],
                        uint8_t (*sent)[L]);
+=======
+>>>>>>> origin/main
 void burst_test_turns(double carrier, double loud, const int32_t w[2][2], int symbol, uint32_t *turns, ar8030_ci16 dc[2]);
 
 static int rate_of(int mcs) {
@@ -44,6 +61,7 @@ static ar8030_ldpc_rate code_of(int mcs) {
     return mcs == 10 ? AR8030_LDPC_R23 : mcs == 5 || mcs == 8 ? AR8030_LDPC_R34 : AR8030_LDPC_R12;
 }
 
+<<<<<<< HEAD
 static int decode_moving_burst(int m, int mcs, double snr_db, int gone, uint32_t seed) {
     static ar8030_burst_tables t;
     static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES];
@@ -83,6 +101,8 @@ static void test_moving_follow_recovers_payload(void) {
     CHECK(decode_moving_burst(2, 8, 28.0, -9, 13u) == 0);
 }
 
+=======
+>>>>>>> origin/main
 static int run_wiped_decode(int m, int mcs, int wipe_from, int wipe_count) {
     static ar8030_burst_tables t;
     static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES];
@@ -112,11 +132,17 @@ static int run_wiped_decode(int m, int mcs, int wipe_from, int wipe_count) {
         }
         if (k != 14 && k != 26) continue;
         const int pairs = (int)fpvos_burst_pairs((uint32_t)rate_of(mcs), (uint32_t)m);
+<<<<<<< HEAD
         const int half = k == 26;
         const int this_wrong = ar8030_burst_decode(&t, &st, half, 12 * pairs, head, packed);
         wrong += this_wrong;
         if (this_wrong != 0) continue;
         const int data = L - ar8030_ldpc_checks(code_of(mcs));
+=======
+        wrong += ar8030_burst_decode(&t, &st, k == 26, 12 * pairs, head, packed);
+        if (wrong) continue;
+        const int half = k == 26, data = L - ar8030_ldpc_checks(code_of(mcs));
+>>>>>>> origin/main
         uint8_t bits[WORDS * L];
         ar8030_words_bits(packed, code_of(mcs), pairs, bits);
         for (int v = 0; v < 2 * pairs; v++)
@@ -129,6 +155,7 @@ static int run_wiped_decode(int m, int mcs, int wipe_from, int wipe_count) {
 static void test_wiped_symbols(void) {
     CHECK(run_wiped_decode(2, 6, 5, 1) == 0);
     CHECK(run_wiped_decode(2, 6, 5, 2) == 0);
+<<<<<<< HEAD
     CHECK(run_wiped_decode(2, 8, 5, 1) == 0);
     /* R3/4: two consecutive wiped symbols are not fully recoverable (see test_deep_fade_reacquire). */
     const int wrong = run_wiped_decode(2, 8, 5, 2);
@@ -140,6 +167,11 @@ int main(void) {
     signal(SIGALRM, hang_fail);
     alarm(180);
     test_moving_follow_recovers_payload();
+=======
+}
+
+int main(void) {
+>>>>>>> origin/main
     test_wiped_symbols();
     printf("ar8030_burst_loss_regress_test: ok\n");
     return 0;

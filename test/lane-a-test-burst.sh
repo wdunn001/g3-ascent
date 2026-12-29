@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
+<<<<<<< HEAD
 # lane/q-a-test-burst — host tests for service/ar8030_burst.c (run from repo root).
+=======
+# a-test-burst: host tests for service/ar8030_burst.c (run from repo root).
+>>>>>>> origin/main
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,6 +25,7 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude \
   $BURST_LIBS $BURST_TEST_SRC -DFPVOS_BURST_LIB \
   test/ar8030_burst_loss_regress_test.c -lm -o /tmp/ar8030_burst_loss_regress_test
 /tmp/ar8030_burst_loss_regress_test
+<<<<<<< HEAD
 
 cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude \
   $BURST_LIBS $BURST_TEST_SRC -DFPVOS_BURST_LIB \
@@ -43,3 +48,5 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude \
 /tmp/ar8030_burst_decode_budget_test
 
 python3 test/ar8030_burst_header_check.py
+=======
+>>>>>>> origin/main

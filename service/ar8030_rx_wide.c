@@ -47,6 +47,7 @@ static ar8030_cf turn(double angle) { return (ar8030_cf){ (float)cos(angle), (fl
  * signs are ar8030_tone_signs()'s sequence at (tone - symbol), at 20 and 40 MHz 432 places before. */
 void ar8030_tones_wide(int mhz, uint16_t *pilots, int8_t *signs, uint16_t *data, uint8_t *in_phase, uint8_t *quadrature) {
     const ar8030_width *w = ar8030_width_of(mhz);
+    if (!w) return;
     const int start = mhz >= 20 ? 0 : 96, before = mhz >= 20 ? 432 : 0;
     enum { PERIOD = 2047 };
     uint8_t a[PERIOD] = { 0, 1, 0, 1, 1, 0, 1, 1, 1, 1, 0 }, b[PERIOD] = { 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 0 };

@@ -102,6 +102,7 @@ typedef struct {
     uint8_t  skipping;
     uint8_t  slices_n;     /* slices in this picture, 0: not known */
     uint32_t slice_mask;   /* those received intact */
+    uint8_t  slices_out;   /* slices of the picture pic_counter when it has been handed over whole, else 0 */
     uint8_t  in_strips;    /* the picture comes in strips */
     uint8_t  strip_open;   /* bit per strip: its stream has had a keyframe */
     uint8_t  strip_got;    /* bit per strip of this picture */

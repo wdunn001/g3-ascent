@@ -209,6 +209,19 @@ static void test_rate(void) {
     LOOK();
     assert(l.falls == 0u && l.rate.target == -1 && l.blocks[3] == 100u && l.failed[3] == 100u);
     for (uint32_t i = 0u; i < 4u; i++) SAYS(k);
+    /* a request for each power is one that the air unit takes: whole, for that level or 1 dB less, never more */
+    for (int level = 9; level <= 34; level++) {
+        fpvos_link exact = k, less = k;
+        l.pwr_level = (uint32_t)level, l.pwr_left = 1u;
+        const uint8_t packet = (uint8_t)l.packet;
+        fpvos_loop_next(&l, got);
+        exact.dbm = level + 1, less.dbm = level;
+        assert(!l.pwr_left && fpvos_link_message(&exact, packet, -493312.5, 500.0f, want) == 0);
+        if (memcmp(got, want, sizeof got) == 0) continue;
+        assert(fpvos_link_message(&less, packet, -493312.5, 500.0f, want) == 0);
+        if (memcmp(got, want, sizeof got) != 0) printf("power: the request for %d dBm is not one\n", level);
+        assert(memcmp(got, want, sizeof got) == 0);
+    }
     const int top = fpvos_rate_index(10);
     assert(order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_POLICY, FPVOS_POLICY(1, 1, top, 1), ++no)) == 1u);
     assert(l.rate.on && l.rate.automatic && l.rate.max == top && l.blocks[3] == 0u);

@@ -103,6 +103,9 @@ typedef struct {
     ar8030_air_report air;
     uint8_t           msp_buf[9 + AR8030_MSP_MAX_SIZE];
     size_t            msp_len;
+    size_t            msp_left; /* bytes of a type-2 message still to come in the next packet */
+    uint8_t           head[6];  /* a header cut within its 7 bytes, until the next packet */
+    size_t            head_len;
     uint8_t           info[AR8030_INFO_MAX]; /* its info message, which may come in pieces */
     size_t            info_len;
 } ar8030_osd_parser;
