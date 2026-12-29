@@ -118,6 +118,37 @@ static void test_fit_paths(void) {
     assert(fpvos_air_fit(151, &a, &r) == 151);
 }
 
+/* What each model is asked for, by what it has said it has (the comments at k_fpvos_air and fpvos_air_fit()): the setting, or the
+ * next lower level it has. 1 W and more only the GT Pro has. 201 is left out where the finer levels are missing. */
+static void test_fit_all_models(void) {
+    static const int asked[] = { 25, 100, 101, 150, 151, 316, 317, 400, 401, 500, 501, 1000, 1001, 2000, 2001, 4000, 4001 };
+    enum { N = sizeof asked / sizeof asked[0] };
+    static const struct {
+        int gt, fine, pwr400;
+        int expected[N];
+    } k[] = {
+        { 0, 0, 0, { 25, 100, 101, 100, 101, 200, 101, 200, 101, 500, 501, 500, 501, 500, 501, 500, 501 } },
+        { 0, 1, 0, { 25, 100, 101, 150, 151, 316, 317, 316, 317, 500, 501, 500, 501, 500, 501, 500, 501 } },
+        { 0, 1, 1, { 25, 100, 101, 150, 151, 316, 317, 400, 401, 500, 501, 500, 501, 500, 501, 500, 501 } },
+        { 1, 0, 0, { 25, 100, 101, 100, 101, 200, 101, 200, 101, 500, 501, 500, 501, 500, 501, 500, 501 } },
+        { 1, 1, 0, { 25, 100, 101, 150, 151, 316, 317, 316, 317, 500, 501, 1000, 1001, 2000, 2001, 4000, 4001 } },
+        { 1, 1, 1, { 25, 100, 101, 150, 151, 316, 317, 400, 401, 500, 501, 1000, 1001, 2000, 2001, 4000, 4001 } },
+    };
+    static const struct { const char *name; int gt; } models[] = {
+        { "BETAFPV P1 Air", 0 }, { "Ascent Lite", 0 }, { "Ascent Lite+", 0 }, { "HGLRC Draco A2 Pro Air", 0 }, { "Ascent Nexus X5", 0 },
+        { "Something new", 0 }, { "Ascent GT Pro 4W", 1 },
+    };
+    for (size_t m = 0; m < sizeof models / sizeof models[0]; m++) {
+        for (size_t row = 0; row < sizeof k / sizeof k[0]; row++) {
+            if (k[row].gt != models[m].gt) continue;
+            fpvos_air a = { .models = UINT32_MAX, .infos = UINT32_MAX, .versions = UINT32_MAX };
+            ar8030_air_report r = { .fine_power = (int8_t)k[row].fine, .has = k[row].pwr400 ? AR8030_AIR_PWR400 : 0u }; /* its counts have wrapped to 0 */
+            snprintf(r.model, sizeof r.model, "%s", models[m].name);
+            for (int i = 0; i < N; i++) assert(fpvos_air_fit(asked[i], &a, &r) == k[row].expected[i]);
+        }
+    }
+}
+
 static void test_chosen_cross_model_cases(void) {
     fpvos_air_choice c[FPVOS_AIR_LEVELS];
     const int n = fpvos_air_offer("Ascent Lite", 1, 0, c);
@@ -132,6 +163,7 @@ int main(void) {
     test_sends_all_models();
     test_most_all_models();
     test_fit_paths();
+    test_fit_all_models();
     test_chosen_cross_model_cases();
     puts("fpvos_air_host_clamp_test: OK");
     return 0;

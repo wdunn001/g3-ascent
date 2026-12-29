@@ -159,6 +159,44 @@ static void test_warm_thresholds(void) {
     assert(say == FPVOS_AIR_SAY_WARM);
 }
 
+/* From 88 C it says that it is hot, at 87 not yet */
+static void test_warm_edge(void) {
+    fpvos_air a;
+    memset(&a, 0, sizeof a);
+    ar8030_air_report r = { .count = 2u, .temp_c = 87, .low_power = 1, .low_setting = 1, .power = 200 };
+    const fpvos_air_want on = { 200, 1 };
+    int say, value;
+    run(&a, on, &r, 1, US, &say, &value);
+    assert(say == FPVOS_AIR_SAY_LOW);
+    for (unsigned i = 2u; i < 6u; i++) {
+        r.count++;
+        run(&a, on, &r, 1, i * (uint64_t)US, &say, &value);
+        assert(say == FPVOS_AIR_SAY_NONE);
+    }
+    r.temp_c = 88;
+    r.count++;
+    run(&a, on, &r, 1, 6u * (uint64_t)US, &say, &value);
+    assert(say == FPVOS_AIR_SAY_WARM && value == 88);
+}
+
+/* Full power after low power is worth saying from the first level above 25 mW on, which is low power itself */
+static void test_full_said_above_least(void) {
+    static const struct { int power, said; } k[] = { { 25, 0 }, { 100, 1 }, { 101, 1 }, { 200, 1 } };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+        fpvos_air a;
+        memset(&a, 0, sizeof a);
+        ar8030_air_report r = { .count = 2u, .temp_c = 50, .low_power = 1, .low_setting = 1, .power = (uint16_t)k[i].power };
+        const fpvos_air_want on = { k[i].power, 1 };
+        int say, value;
+        run(&a, on, &r, 1, US, &say, &value);
+        assert(say == FPVOS_AIR_SAY_LOW);
+        r.low_power = 0;
+        r.count++;
+        run(&a, on, &r, 1, 2u * (uint64_t)US, &say, &value);
+        assert(say == (k[i].said ? FPVOS_AIR_SAY_FULL : FPVOS_AIR_SAY_NONE) && value == (k[i].said ? k[i].power : 0));
+    }
+}
+
 static void test_no_temp_skips_warm(void) {
     fpvos_air a;
     memset(&a, 0, sizeof a);
@@ -329,6 +367,8 @@ int main(void) {
     test_low_setting_unknown_grace();
     test_hot_low_setting();
     test_warm_thresholds();
+    test_warm_edge();
+    test_full_said_above_least();
     test_no_temp_skips_warm();
     test_full_say_suppressed();
     test_low_power_unknown_reports_only_asks();

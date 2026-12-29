@@ -1,24 +1,34 @@
 /*
  * fpvos_air_host_levels_test.c — power level table, menu parse/offer/chosen.
  *
- * The menu rows expected follow the comment at fpvos_air_offer(). The mW/dBm table, the parser and the texts have no source
- * outside fpvos_air.h: what is expected of them pins the current behaviour.
+ * The menu rows expected follow the comment at fpvos_air_offer(). The levels are kestrel-air's (power_levels.h, not part of
+ * this repository): their mW are a pin, their dBm are checked by arithmetic. The parser and the texts are pins too.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #undef NDEBUG
 #include <assert.h>
 #include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "fpvos_air.h"
 
-/* A pin of k_fpvos_air as it is, not a second source for it */
+/* A pin of k_fpvos_air as it is, not a second source for it; test_levels_dbm() checks the dBm on their own */
 static const struct { int mw, dbm; } k_ref_level[] = {
     { 25, 13 }, { 100, 19 }, { 150, 21 }, { 200, 22 }, { 316, 24 }, { 400, 25 }, { 500, 26 }, { 1000, 29 }, { 2000, 32 }, { 4000, 35 },
 };
 #define REF_LEVELS ((int)(sizeof k_ref_level / sizeof k_ref_level[0]))
+
+/* Every level is announced 1 dB below its mW, both rounded: 25 mW are 14 dBm and count as the 13 of docs/architecture.md, 100 mW
+ * are 20 and count as an Ascent Lite's 19. So a wrong number in either column shows. */
+static void test_levels_dbm(void) {
+    for (int i = 0; i < FPVOS_AIR_LEVELS; i++) {
+        assert(k_fpvos_air[i].dbm == (int)lround(10.0 * log10(k_fpvos_air[i].mw)) - 1);
+        assert(!i || (k_fpvos_air[i].mw > k_fpvos_air[i - 1].mw && k_fpvos_air[i].dbm > k_fpvos_air[i - 1].dbm));
+    }
+}
 
 static void test_level_index(void) {
     for (int i = 0; i < REF_LEVELS; i++) {
@@ -49,6 +59,17 @@ static void test_parse_menu(void) {
     assert(fpvos_air_parse("-25 mW", other) == 25); /* pin current parser behavior: it skips punctuation before digits */
     assert(fpvos_air_parse("no digits", other) == other);
     assert(fpvos_air_parse("00025 mW", other) == 25);
+    assert(fpvos_air_parse("00000000000000000000000025 mW", other) == 25);
+}
+
+/* Regression: atoi() of a number too long for an int is undefined, and here gave its low 32 bits: 2^32 + 25 was 25 mW,
+ * 2^32 + 4000 was up to 4 W */
+static void test_parse_long_number(void) {
+    static const char *const k[] = {
+        "4294967321 mW", "Up to 4294967396 mW", "Up to 4294971296 mW", "2147483647 mW", "2147483648 mW", "18446744073709551641 mW",
+        "Up to 99999999999999999999999999999999999999999999 mW", "100000 mW", "250000 mW", "4000000 mW", "40000000 mW",
+    };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) assert(fpvos_air_parse(k[i], 99) == 99);
 }
 
 static void test_offer_matrix(void) {
@@ -162,8 +183,10 @@ int main(void) {
         assert(k_ref_level[i].mw == k_fpvos_air[i].mw);
         assert(k_ref_level[i].dbm == k_fpvos_air[i].dbm);
     }
+    test_levels_dbm();
     test_level_index();
     test_parse_menu();
+    test_parse_long_number();
     test_offer_matrix();
     test_note_roundtrip();
     test_text_encoding();

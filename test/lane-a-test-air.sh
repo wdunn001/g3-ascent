@@ -6,16 +6,16 @@ cd "$ROOT"
 
 cc -std=c11 -Wall -Wextra -Werror -Iinclude \
   test/fpvos_air_host_model_test.c -o /tmp/fpvos_air_host_model_test
-/tmp/fpvos_air_host_model_test
+timeout 60 /tmp/fpvos_air_host_model_test
 
 cc -std=c11 -Wall -Wextra -Werror -Iinclude \
-  test/fpvos_air_host_levels_test.c -o /tmp/fpvos_air_host_levels_test
-/tmp/fpvos_air_host_levels_test
+  test/fpvos_air_host_levels_test.c -lm -o /tmp/fpvos_air_host_levels_test
+timeout 60 /tmp/fpvos_air_host_levels_test
 
 cc -std=c11 -Wall -Wextra -Werror -Iinclude \
   test/fpvos_air_host_clamp_test.c -o /tmp/fpvos_air_host_clamp_test
-/tmp/fpvos_air_host_clamp_test
+timeout 60 /tmp/fpvos_air_host_clamp_test
 
 cc -std=c11 -Wall -Wextra -Werror -Iinclude \
   test/fpvos_air_host_power_test.c -o /tmp/fpvos_air_host_power_test
-/tmp/fpvos_air_host_power_test
+timeout 60 /tmp/fpvos_air_host_power_test
