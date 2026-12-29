@@ -45,29 +45,39 @@ static uint64_t mono_us(void) {
     return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
 }
 
+void fpvos_enlarge_close(fpvos_enlarge *e) {
+    if (!e) return;
+    /* int (void *dev), as OpenOFDM (openofdm.org) calls it on Goggles 3; not tried by this mod on a device. */
+    if (e->device && e->device_close) (void)e->device_close(e->device);
+    e->draw = NULL;
+    e->device_close = NULL;
+    e->device = NULL;
+    e->inst = NULL;
+}
+
 int fpvos_enlarge_open(fpvos_enlarge *e, void *hal, int width) {
     memset(e, 0, sizeof *e);
     e->width = (uint32_t)width;
     int (*device_open)(void *, void **) = NULL;
-    int (*device_close)(void *) = NULL;
     int (*create)(void *, const uint8_t *, void **) = NULL;
     void *p = dlsym(hal, "duss_hal_2d_draw");
     memcpy(&e->draw, &p, sizeof p);
     p = dlsym(hal, "duss_hal_2d_device_open");
     memcpy(&device_open, &p, sizeof p);
-    /* int (void *dev), as OpenOFDM (openofdm.org) calls it on Goggles 3; not tried by this mod on a device. Taken as optional: a HAL without it
-     * keeps enlarging and keeps the handle, as before. Still open: an engine that did
-     * open is never released, also when the video fails to open after it. */
     p = dlsym(hal, "duss_hal_2d_device_close");
-    memcpy(&device_close, &p, sizeof p);
+    memcpy(&e->device_close, &p, sizeof p);
     p = dlsym(hal, "duss_hal_2d_create_instance");
     memcpy(&create, &p, sizeof p);
     static uint64_t zero;
     static const uint8_t config[4] = { 0u, 1u, 1u }; /* the first: draw returns when it is done */
-    void *dev = NULL;
-    if (!e->draw || !device_open || !create || device_open(&zero, &dev) != 0) return -1;
-    if (create(dev, config, &e->inst) != 0) {
-        if (device_close) (void)device_close(dev);
+    if (!e->draw || !device_open || !create) return -1;
+    if (device_open(&zero, &e->device) != 0) {
+        e->device = NULL; /* whatever it wrote there is not an open device */
+        return -1;
+    }
+    if (create(e->device, config, &e->inst) != 0) {
+        e->inst = NULL;
+        fpvos_enlarge_close(e);
         return -1;
     }
     return 0;

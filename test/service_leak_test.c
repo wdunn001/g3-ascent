@@ -179,8 +179,12 @@ static void test_enlarge_create_fail(void) {
     assert(g_2d_close == 1u);
     expect_fds(base);
     g_2d_create_fail = 0;
+    g_2d_close = 0u;
     assert(fpvos_enlarge_open(&e, self, 1920) == 0);
+    fpvos_enlarge_close(&e);
+    assert(g_2d_close == 1u);
     expect_fds(base);
+    dlclose(self);
 }
 
 /* ---- panel_out HAL stand-in (100 Hz stock timing) ---- */
