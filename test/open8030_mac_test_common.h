@@ -7,9 +7,8 @@
  * anchor is the "123456789" -> 0x31C3 check value (CRC-16/XMODEM catalog vector).
  *
  * CRC-8 lookup, AP-full wire layout, and MAC descriptor packing are not
- * specified in include/ or docs/ in this tree. Tests that need valid CRC-8 or
- * full MAC frames use hand-built byte vectors (computed offline); those are
- * labeled characterization in the individual test files.
+ * specified in include/ in this tree. Tests that need those values use either
+ * documented wire vectors or fixed characterization vectors in each test file.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -73,19 +72,6 @@ static inline uint16_t ref_crc16_zero_bytes_2_3(const uint8_t *data, size_t len)
         crc = (uint16_t)((crc << 8) ^ ref_crc16_table_entry(mix));
     }
     return crc;
-}
-
-/*
- * AP-full CRC-8: scan declared bytes with index 2 treated as zero (same rule as
- * the implementation; not spelled out in include/).
- */
-static inline void ref_ap_full_store_crc8(uint8_t *buf, uint8_t declared_len) {
-    uint8_t acc = 0u;
-    for (uint8_t i = 0u; i < declared_len; i++) {
-        const uint8_t b = (i == 2u) ? 0u : buf[i];
-        acc = open8030_crc8_step((uint8_t)(acc ^ b));
-    }
-    buf[2] = acc;
 }
 
 #endif /* OPEN8030_MAC_TEST_COMMON_H */

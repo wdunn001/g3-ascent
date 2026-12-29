@@ -1,5 +1,5 @@
 /*
- * open8030_mac_crc_host_test.c — CRC-16 (spec vector) and CRC-8 tamper checks.
+ * open8030_mac_crc_host_test.c — CRC-16 checks plus fixed CRC-8 characterization vectors.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -49,8 +49,8 @@ static void test_crc8_phy_all_zero_documented_vector(void) {
 }
 
 static void test_crc8_compact_roundtrip_and_bad_checksum(void) {
-    uint8_t compact[6] = { 0x00, 0x07u, 0xabu, 0x06u, 0x55u, 0x01u };
-    compact[0] = open8030_crc8_update(0u, compact + 1, 5u);
+    /* Characterization vector: compact AP control bytes with fixed checksum. */
+    uint8_t compact[6] = { 0x26u, 0x07u, 0xabu, 0x06u, 0x55u, 0x01u };
 
     open8030_ap_compact_ctrl cc;
     assert(open8030_parse_ap_compact(compact, sizeof compact, &cc) == 0);
@@ -58,6 +58,20 @@ static void test_crc8_compact_roundtrip_and_bad_checksum(void) {
 
     compact[0] ^= 1u;
     assert(open8030_parse_ap_compact(compact, sizeof compact, &cc) == -2);
+}
+
+static void test_crc8_step_characterization_vectors(void) {
+    static const struct {
+        uint8_t x;
+        uint8_t want;
+    } k_rows[] = {
+        { 0x01u, 0x04u }, { 0x02u, 0x08u }, { 0x04u, 0x10u }, { 0x08u, 0x20u },
+        { 0x10u, 0x23u }, { 0x20u, 0x25u }, { 0x40u, 0x29u }, { 0x80u, 0x31u },
+        { 0xf7u, 0x02u }, { 0xf8u, 0x00u }, { 0xffu, 0x00u },
+    };
+    for (size_t i = 0; i < sizeof k_rows / sizeof k_rows[0]; i++) {
+        assert(open8030_crc8_step(k_rows[i].x) == k_rows[i].want);
+    }
 }
 
 static void test_crc8_empty_update_is_identity(void) {
@@ -72,6 +86,7 @@ int main(void) {
     test_crc16_zero_2_3_via_mac_parse();
     test_crc8_phy_all_zero_documented_vector();
     test_crc8_compact_roundtrip_and_bad_checksum();
+    test_crc8_step_characterization_vectors();
     test_crc8_empty_update_is_identity();
     printf("open8030_mac_crc_host_test: all tests passed\n");
     return 0;

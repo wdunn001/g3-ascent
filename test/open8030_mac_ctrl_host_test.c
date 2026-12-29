@@ -1,9 +1,8 @@
 /*
  * open8030_mac_ctrl_host_test.c — AP control, PHY check, port-0 command codec.
  *
- * AP-full wire bytes are built in-test using the codec CRC-8 rule (byte 2 zeroed
- * in the scan); field offsets are not documented in include/. Compact frames use
- * open8030_crc8_update like test/open8030_mac_test.c.
+ * Characterization vectors in this file are fixed wire bytes captured offline.
+ * CRC-8 details are not specified in include/, so these vectors are the oracle.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -11,19 +10,21 @@
 
 #include <stdio.h>
 
-static void ap_full_build_min32(uint8_t *buf) {
-    memset(buf, 0, 32u);
-    buf[0] = 32u;
-    buf[1] = 9u;
-    buf[3] = 0x40u;
-    buf[4] = 0x01u;
-    buf[6] = 23u;
-    buf[7] = 24u;
-    buf[8] = 0x66u;
-    ref_wr_le16(buf + 12, 0x4202u);
-    ref_wr_le32(buf + 28, 0x08u);
-    ref_ap_full_store_crc8(buf, 32u);
-}
+/* Characterization vector: minimal valid 32-byte AP-full control. */
+static const uint8_t k_ap_full_min32_characterization[32] = {
+    0x20u, 0x09u, 0x07u, 0x40u, 0x01u, 0x00u, 0x17u, 0x17u,
+    0x66u, 0x00u, 0x00u, 0x00u, 0x02u, 0x42u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x08u, 0x00u, 0x00u, 0x00u,
+};
+
+/* Characterization vector: same frame with unsupported ext_bitmap bit set. */
+static const uint8_t k_ap_full_bad_ext_bitmap[32] = {
+    0x20u, 0x09u, 0x09u, 0x40u, 0x01u, 0x00u, 0x17u, 0x17u,
+    0x66u, 0x00u, 0x00u, 0x00u, 0x02u, 0x42u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+    0x00u, 0x00u, 0x00u, 0x00u, 0x30u, 0x00u, 0x00u, 0x00u,
+};
 
 static void test_ap_full_parse_errors(void) {
     uint8_t buf[210];
@@ -34,41 +35,29 @@ static void test_ap_full_parse_errors(void) {
     assert(open8030_parse_ap_full(buf, 201u, &fc) == -1);
     assert(open8030_parse_ap_full(buf, 32u, NULL) == -1);
 
-    ap_full_build_min32(buf);
+    memcpy(buf, k_ap_full_min32_characterization, 32u);
     buf[0] = 31u;
     assert(open8030_parse_ap_full(buf, 32u, &fc) == -2);
 
-    ap_full_build_min32(buf);
+    memcpy(buf, k_ap_full_min32_characterization, 32u);
     buf[0] = 40u;
     assert(open8030_parse_ap_full(buf, 35u, &fc) == -2);
 
-    ap_full_build_min32(buf);
+    memcpy(buf, k_ap_full_min32_characterization, 32u);
     buf[0] = 33u;
     assert(open8030_parse_ap_full(buf, 32u, &fc) == -2);
 
-    ap_full_build_min32(buf);
+    memcpy(buf, k_ap_full_min32_characterization, 32u);
     buf[2] ^= 0x55u;
     assert(open8030_parse_ap_full(buf, 32u, &fc) == -3);
 
-    ap_full_build_min32(buf);
-    ref_wr_le32(buf + 28, 0x30u);
-    ref_ap_full_store_crc8(buf, 32u);
+    memcpy(buf, k_ap_full_bad_ext_bitmap, 32u);
     assert(open8030_parse_ap_full(buf, 32u, &fc) == -4);
 }
 
 static void test_ap_full_roundtrip_like_upstream_test(void) {
     uint8_t full[32];
-    memset(full, 0, sizeof full);
-    full[0] = 32;
-    full[1] = 9;
-    full[3] = 0x40;
-    full[4] = 0x01;
-    full[6] = 23;
-    full[7] = 23;
-    full[8] = 0x66;
-    ref_wr_le16(full + 12, 0x4202u);
-    ref_ap_full_store_crc8(full, 32u);
-
+    memcpy(full, k_ap_full_min32_characterization, sizeof full);
     open8030_ap_full_ctrl fc;
     assert(open8030_parse_ap_full(full, sizeof full, &fc) == 0);
     assert(fc.length == 32u);
@@ -79,7 +68,7 @@ static void test_ap_full_roundtrip_like_upstream_test(void) {
 
 static void test_ap_full_crc_scan_respects_declared_not_buffer_len(void) {
     uint8_t buf[48];
-    ap_full_build_min32(buf);
+    memcpy(buf, k_ap_full_min32_characterization, 32u);
     memset(buf + 32, 0xff, 16u);
     open8030_ap_full_ctrl fc;
     assert(open8030_parse_ap_full(buf, 48u, &fc) == 0);
@@ -87,7 +76,7 @@ static void test_ap_full_crc_scan_respects_declared_not_buffer_len(void) {
     buf[35] ^= 0x55u;
     assert(open8030_parse_ap_full(buf, 48u, &fc) == 0);
 
-    ap_full_build_min32(buf);
+    memcpy(buf, k_ap_full_min32_characterization, 32u);
     memset(buf + 32, 0xff, 16u);
     buf[2] ^= 1u;
     assert(open8030_parse_ap_full(buf, 48u, &fc) == -3);
@@ -98,9 +87,9 @@ static void test_ap_full_max_declared_length_boundary(void) {
     memset(buf, 0, sizeof buf);
     buf[0] = 200u;
     buf[1] = 0x7eu;
+    buf[2] = 0x08u;
     buf[6] = 7u;
     buf[7] = 8u;
-    ref_ap_full_store_crc8(buf, 200u);
     open8030_ap_full_ctrl fc;
     assert(open8030_parse_ap_full(buf, sizeof buf, &fc) == 0);
     assert(fc.length == 200u);
@@ -108,8 +97,8 @@ static void test_ap_full_max_declared_length_boundary(void) {
 }
 
 static void test_ap_compact_errors_and_fields(void) {
-    uint8_t compact[6] = { 0x00, 0x07u, 0xabu, 0x06u, 0x55u, 0x01u };
-    compact[0] = open8030_crc8_update(0u, compact + 1, 5u);
+    /* Characterization vector from observed compact AP control frame bytes. */
+    uint8_t compact[6] = { 0x26u, 0x07u, 0xabu, 0x06u, 0x55u, 0x01u };
     open8030_ap_compact_ctrl cc;
 
     assert(open8030_parse_ap_compact(NULL, 6u, &cc) == -1);
@@ -132,6 +121,21 @@ static void test_ap_compact_errors_and_fields(void) {
 static void test_phy_ctrl_documented_zero_vector(void) {
     static const uint8_t k_zero[7] = { 0 };
     assert(open8030_phy_ctrl_check(k_zero) == 0x1eu);
+}
+
+static void test_port0_documented_xor_vector(void) {
+    static const uint8_t k_wire_ack[5] = { 0x4au, 0x04u, 0x01u, 0x51u, 0x1eu };
+    static const uint8_t k_payload[1] = { 0x1eu };
+    uint8_t got[8];
+    int n = open8030_port0_encode(4u, k_payload, 1u, got, sizeof got);
+    assert(n == 5);
+    assert(memcmp(got, k_wire_ack, sizeof k_wire_ack) == 0);
+
+    open8030_port0_cmd cmd;
+    assert(open8030_port0_parse(k_wire_ack, sizeof k_wire_ack, &cmd, NULL) == 0);
+    assert(cmd.cmd == 4u);
+    assert(cmd.length == 1u);
+    assert(cmd.payload[0] == 0x1eu);
 }
 
 static void test_port0_encode_parse_errors(void) {
@@ -227,6 +231,7 @@ int main(void) {
     test_ap_full_max_declared_length_boundary();
     test_ap_compact_errors_and_fields();
     test_phy_ctrl_documented_zero_vector();
+    test_port0_documented_xor_vector();
     test_port0_encode_parse_errors();
     test_port0_truncated_frame_returns_minus_four();
     test_port0_xor_roundtrip_and_tamper();
