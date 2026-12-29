@@ -170,8 +170,11 @@ static void test_reopen_without_close(void) {
     fpvos_osd_link_screen(&f.link, &s);
     osd_drain(&f);
     assert(fpvos_osd_link_open(&f.link, f.root) == 0);
-    fpvos_osd_link_screen(&f.link, &s);
     fpvos_osd_msg m;
+    ssize_t n = osd_fixture_recv(&f, &m);
+    osd_expect_preload_ok(n, &m, OSD_PRELOAD_ACCEPT_SHORT);
+    assert(m.type == FPVOS_OSD_BYE);
+    fpvos_osd_link_screen(&f.link, &s);
     assert(osd_fixture_recv(&f, &m) == (ssize_t)sizeof m);
     fpvos_osd_link_close(&f.link);
     osd_fixture_cleanup(&f);

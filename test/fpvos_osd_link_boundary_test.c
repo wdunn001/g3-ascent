@@ -77,7 +77,7 @@ static void test_screen_resend_on_page_only_change(void) {
     fpvos_osd_msg m;
     assert(osd_fixture_recv(&f, &m) == (ssize_t)sizeof m);
 
-    s.attr[2][7] ^= 4u; /* toggles page bit, not cell */
+    s.attr[2][7] ^= 1u; /* toggles low page bit (attr & 3), not cell */
     fpvos_osd_link_screen(&f.link, &s);
     assert(osd_fixture_recv(&f, &m) == (ssize_t)sizeof m);
     assert(m.page[2][7] == (s.attr[2][7] & 3u));
