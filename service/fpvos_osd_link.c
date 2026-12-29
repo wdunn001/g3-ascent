@@ -8,6 +8,7 @@
 #endif
 #include "fpvos_osd_link.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -22,24 +23,56 @@ static int64_t mono_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-int fpvos_osd_link_open(fpvos_osd_link *l, const char *run_root) {
+static void osd_link_reset(fpvos_osd_link *l) {
     memset(l, 0, sizeof *l);
+    l->fd = -1;
+}
+
+/* Every failed open ends here: the mutex goes now, as the other calls do nothing without a socket */
+static int open_failed(fpvos_osd_link *l) {
+    pthread_mutex_destroy(&l->mu);
+    osd_link_reset(l);
+    return -1;
+}
+
+int fpvos_osd_link_open(fpvos_osd_link *l, const char *run_root) {
+    osd_link_reset(l);
     pthread_mutex_init(&l->mu, NULL);
     l->to.sun_family = AF_UNIX;
-    int n = snprintf(l->to.sun_path, sizeof l->to.sun_path, "%s/fpvos/" TG_OSD_UI_SOCKET_FILE, run_root);
-    l->fd = (n > 0 && (size_t)n < sizeof l->to.sun_path) ? socket(AF_UNIX, SOCK_DGRAM, 0) : -1;
-    if (l->fd < 0) return -1;
+    if (!run_root)
+        return open_failed(l);
+    const int n = snprintf(l->to.sun_path, sizeof l->to.sun_path, "%s/fpvos/" TG_OSD_UI_SOCKET_FILE, run_root);
+    if (n <= 0 || (size_t)n >= sizeof l->to.sun_path)
+        return open_failed(l);
+    l->fd = socket(AF_UNIX, SOCK_DGRAM, 0);
+    if (l->fd < 0)
+        return open_failed(l);
     (void)fcntl(l->fd, F_SETFD, FD_CLOEXEC);
     const int room = 4 * (int)sizeof(fpvos_osd_msg); /* macOS (host test) allows 2 KB otherwise */
     (void)setsockopt(l->fd, SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
     return 0;
 }
 
+static int post_transient_errno(int e) {
+    return e == EAGAIN || e == EWOULDBLOCK || e == EINTR || e == ENOBUFS;
+}
+
 static int post(fpvos_osd_link *l, const fpvos_osd_msg *m, size_t len) {
-    return l->fd >= 0 && sendto(l->fd, m, len, MSG_DONTWAIT, (const struct sockaddr *)&l->to, sizeof l->to) == (ssize_t)len;
+    if (l->fd < 0)
+        return 0;
+    const ssize_t n = sendto(l->fd, m, len, MSG_DONTWAIT, (const struct sockaddr *)&l->to, sizeof l->to);
+    return n == (ssize_t)len;
+}
+
+static int post_listener_gone(fpvos_osd_link *l, const fpvos_osd_msg *m, size_t len) {
+    if (post(l, m, len))
+        return 0;
+    return !post_transient_errno(errno);
 }
 
 void fpvos_osd_link_screen(fpvos_osd_link *l, const ar8030_osd_screen *s) {
+    if (l->fd < 0)
+        return;
     fpvos_osd_msg m = { .magic = FPVOS_OSD_MAGIC, .type = FPVOS_OSD_SCREEN };
     memcpy(m.cell, s->cell, sizeof m.cell);
     for (int r = 0; r < AR8030_OSD_ROWS; r++)
@@ -54,15 +87,19 @@ void fpvos_osd_link_screen(fpvos_osd_link *l, const ar8030_osd_screen *s) {
 }
 
 int fpvos_osd_link_tick(fpvos_osd_link *l, int kbps, int quality) {
+    if (l->fd < 0)
+        return 0;
     const fpvos_osd_msg m = { .magic = FPVOS_OSD_MAGIC, .type = FPVOS_OSD_ALIVE, .kbps = kbps, .quality = quality };
     pthread_mutex_lock(&l->mu);
-    if (l->last_ms && !post(l, &m, FPVOS_OSD_HEADER)) l->last_ms = 0; /* the UI restarted: begin again */
+    if (l->last_ms && post_listener_gone(l, &m, FPVOS_OSD_HEADER)) l->last_ms = 0; /* preload went away */
     const int on = l->last_ms != 0;
     pthread_mutex_unlock(&l->mu);
     return on;
 }
 
 static int post_short(fpvos_osd_link *l, uint32_t type, int first, int second) {
+    if (l->fd < 0)
+        return 0;
     const fpvos_osd_msg m = { .magic = FPVOS_OSD_MAGIC, .type = type, .kbps = first, .quality = second };
     pthread_mutex_lock(&l->mu);
     const int ok = post(l, &m, FPVOS_OSD_HEADER);
@@ -74,6 +111,8 @@ int fpvos_osd_link_say(fpvos_osd_link *l, int what, int value) { return post_sho
 int fpvos_osd_link_armed(fpvos_osd_link *l, int armed) { return post_short(l, FPVOS_OSD_ARMED, armed, 0); }
 
 void fpvos_osd_link_close(fpvos_osd_link *l) {
+    if (l->fd < 0)
+        return;
     const fpvos_osd_msg m = { .magic = FPVOS_OSD_MAGIC, .type = FPVOS_OSD_BYE };
     if (l->last_ms) (void)post(l, &m, FPVOS_OSD_HEADER);
     if (l->fd >= 0) close(l->fd);
