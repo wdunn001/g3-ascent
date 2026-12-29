@@ -157,3 +157,5 @@ bash test/lane-a-leaks.sh
 bash test/lane-a-fuzz-rec.sh
 # Radio bridge answers and stream slots over a fake USB device
 bash test/lane-a-fuzz-usb.sh
+# The session: settings, data files and command line under ASan and UBSan
+bash test/lane-a-fuzz-session.sh
