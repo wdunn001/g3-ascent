@@ -67,9 +67,9 @@ void fpvos_join_pair_read(FILE *f, const char *ground_serial_path, int bind,
         return;
     }
     HIT(pair_serial_miss);
+    printf("join: these goggles have no serial to make an address from\n");
     if (*have_ground) {
         HIT(pair_serial_fail_print);
-        printf("join: these goggles have no serial to make an address from\n");
         return;
     }
     f = fopen("/dev/urandom", "rb");
@@ -210,6 +210,7 @@ void fpvos_join_parse_cli(int argc, char **argv, fpvos_join_cli *cli) {
                 cli->width_mhz = most;
             } else {
                 HIT(cli_width_fixed);
+                cli->width_automatic = 0;
                 cli->width_mhz = most;
             }
         } else if (!strncmp(x, "--video=", 8)) {
