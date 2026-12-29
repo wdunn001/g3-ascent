@@ -271,17 +271,21 @@ static void scenario_overflow_reset(void)
     ar8030_video_stream vs;
     assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
     vs.pic_counter = 7;
-    /* Start code then payload with no closing start code: bytes accumulate in in_buf until cap. */
+    /* One opening start code, then payload-only chunks: no next start code exists to delimit a unit. */
     enum { CHUNK = 4096u, NCHUNK = (AR8030_STREAM_MAX_BUF / CHUNK) + 8u };
-    uint8_t chunk[CHUNK];
-    memset(chunk, 0xff, sizeof chunk);
-    chunk[0] = 0;
-    chunk[1] = 0;
-    chunk[2] = 1;
-    chunk[3] = 0x7e;
+    uint8_t first[CHUNK], tail[CHUNK];
+    memset(first, 0xff, sizeof first);
+    memset(tail, 0xff, sizeof tail);
+    first[0] = 0;
+    first[1] = 0;
+    first[2] = 1;
+    first[3] = 0x7e;
+    tail[0] = 0x7e; /* no 00 00 01 in later chunks */
+
     for (unsigned i = 0; i < NCHUNK; i++) {
-        uint8_t *p = exact(chunk, sizeof chunk);
-        ar8030_stream_push(&vs, p, sizeof chunk);
+        const uint8_t *src = (i == 0u) ? first : tail;
+        uint8_t *p = exact(src, CHUNK);
+        ar8030_stream_push(&vs, p, CHUNK);
         free(p);
     }
     assert(vs.pic_counter == -1 && vs.in_len <= 2u);
@@ -363,7 +367,7 @@ static void scenario_bad_record(void)
     uint8_t wire[600];
     const size_t w1 = wire_record(wire, 1, p, sizeof p, 0, AR8030_SLICE_LAST, 0);
     const size_t w2 = wire_record(wire + w1, 2, p, sizeof p, 0, AR8030_SLICE_LAST, 0);
-    wire[w1 + 3u + AR8030_REC_HEADER_LEN + 2u] ^= 1u;
+    wire[w1 - 1u] ^= 1u; /* break first record trailer while keeping its header valid */
     ar8030_video_stream vs;
     assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
     push_exact(&vs, wire, w1 + w2);
