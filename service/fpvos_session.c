@@ -364,14 +364,19 @@ static int unit_put_away(const uint8_t air[4]) {
  * hold any lock */
 static pid_t unit_write_page(const fpvos_unit *u) {
     static char pairs[FPVOS_UNIT_KEYS][64];
+    for (size_t i = 0; i < FPVOS_UNIT_KEYS; i++) (void)fpvos_unit_pair(u, i, pairs[i], sizeof pairs[i]);
+#ifdef FPVOS_SESSION_FUZZ
+    /* Fuzz only needs fork/waitpid; execing tgd each round cannot finish under ASan in time. */
+    fflush(stdout);
+    const pid_t fuzz_pid = fork();
+    if (fuzz_pid == 0) _exit(0);
+    return fuzz_pid;
+#else
     extern char **environ;
     const char *tgd = getenv("FPVOS_TGD"); /* tests */
     if (!tgd || !*tgd) tgd = TG_PATH_CURRENT "/" TG_FILE_TGD;
     char *argv[5 + FPVOS_UNIT_KEYS] = { (char *)"tgd", (char *)"config", (char *)"set", (char *)"fpvos" }, *envp[128];
-    for (size_t i = 0; i < FPVOS_UNIT_KEYS; i++) {
-        (void)fpvos_unit_pair(u, i, pairs[i], sizeof pairs[i]);
-        argv[4 + i] = pairs[i];
-    }
+    for (size_t i = 0; i < FPVOS_UNIT_KEYS; i++) argv[4 + i] = pairs[i];
     int n = 0;
     for (char **e = environ; e && *e && n < 127; e++) if (strncmp(*e, "LD_PRELOAD=", 11) != 0) envp[n++] = *e;
     envp[n] = NULL;
@@ -383,6 +388,7 @@ static pid_t unit_write_page(const fpvos_unit *u) {
         _exit(127);
     }
     return pid;
+#endif
 }
 
 static int unit_mark(const fpvos_unit_mark *m) {

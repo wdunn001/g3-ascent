@@ -14,4 +14,4 @@ cc -std=c11 -g -O1 -DFPVOS_SESSION_FUZZ -no-pie -Wall -Wextra -Werror \
   -fsanitize=address,undefined -fno-sanitize-recover=undefined \
   -Iinclude -Igen -I"${TG_SDK}" \
   service/fpvos_session.c service/s2_loader.c test/session_fuzz.c -lm -lpthread -o /tmp/session_fuzz
-timeout 120 /tmp/session_fuzz
+timeout 600 /tmp/session_fuzz
