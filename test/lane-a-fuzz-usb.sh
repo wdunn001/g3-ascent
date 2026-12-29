@@ -10,7 +10,7 @@ CFLAGS_W=( -std=c11 -Wall -Wextra -Werror -Iinclude -Igen )
 SAN=( -g -O1 -no-pie -fsanitize=address,undefined -fno-sanitize-recover=undefined )
 
 cc "${CFLAGS_W[@]}" service/s2_loader.c test/s2_loader_slot_wire_test.c -o /tmp/s2_loader_slot_wire_test
-/tmp/s2_loader_slot_wire_test
+timeout 60 /tmp/s2_loader_slot_wire_test
 
 cc "${SAN[@]}" "${CFLAGS_W[@]}" -D_DEFAULT_SOURCE \
   -Itest/shim -Itest/sitl/gog/shim \

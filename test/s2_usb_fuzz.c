@@ -1,6 +1,7 @@
 /*
  * s2_usb_fuzz.c — deterministic ASan/UBSan fuzz of Sparrow2 USB bridge answers and
- * FIQ stream slots handled in service/s2_loader.c (fake bulk + async URB device).
+ * FIQ stream slots handled in service/s2_loader.c (fake bulk + async URB device), and
+ * of what its bootloader answers over fastboot and on the console.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -18,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -69,7 +71,13 @@ static int g_have_req;
 static size_t g_wrshm_off;
 static dev_page *g_dev_pg[DEV_PG_BUCKETS];
 
-static int g_rsp_magic, g_rsp_bad_cmd, g_rsp_status;
+static int g_rsp_magic, g_rsp_bad_cmd;
+static uint32_t g_rsp_status;
+static unsigned g_reqs;                     /* requests since sim_reset() */
+static uint8_t g_ans[4096];                 /* the last random answer as it was sent */
+static uint32_t g_ans_len, g_ans_first;     /* its first word, if not 0: random otherwise */
+static uint32_t g_dsp_word0;                /* the DSP's state and failed starts */
+static unsigned g_dsp_status_left;          /* so many answers to the DSP's status, then none; 0: always */
 static int g_rsp_len_override;
 static int g_tune_status_once;
 static int g_bulk_out_fail;
@@ -84,6 +92,12 @@ static unsigned g_drain_inject;
 
 static uint8_t *g_stream;
 static size_t g_stream_len, g_stream_off;
+static size_t g_slot_at[4];                 /* where the stream's slots begin, and where the last one ends */
+static unsigned g_slot_n;
+static int g_slot_split[3];                 /* a transfer ended inside this slot's first 64 bytes */
+static unsigned g_split_head;               /* such slots that came out whole and right */
+static unsigned g_urb_small;                /* every transfer of the stream is shorter than about this; 0: some are short */
+static unsigned g_urb_fail_at;              /* this transfer of the stream fails (1: the first) */
 static uint32_t g_stream_rsp_len;
 
 typedef struct {
@@ -98,6 +112,11 @@ static uint32_t rnd(uint32_t n) {
     g_rng ^= g_rng >> 17;
     g_rng ^= g_rng << 5;
     return n ? g_rng % n : 0u;
+}
+
+static uint32_t rnd32(void) {
+    (void)rnd(1u);
+    return g_rng;
 }
 
 static void fill(uint8_t *b, size_t n) {
@@ -124,6 +143,10 @@ static uint8_t *dev_byte(uint32_t addr, int create) {
     p->next = g_dev_pg[b];
     g_dev_pg[b] = p;
     return p->data + (addr & (DEV_PG_BYTES - 1u));
+}
+
+static uint32_t rd_le32_test(const uint8_t *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
 static void dev_write(uint32_t addr, const void *src, size_t n) {
@@ -174,13 +197,20 @@ static uint32_t g_post_cmd, g_post_a0, g_post_len, g_post_off;
 
 static int deliver_post(struct usbdevfs_bulktransfer *b) {
     if (g_post_len == 0u) return 0;
+    if (g_post_zlp_budget > 0) { /* an empty packet before the data, which loses none of it */
+        g_post_zlp_budget--;
+        return 0;
+    }
     const size_t rem = (size_t)g_post_len - g_post_off;
     size_t n = b->len < rem ? (size_t)b->len : rem;
     if (g_post_chunk_cap > 0 && n > (size_t)g_post_chunk_cap) n = (size_t)g_post_chunk_cap;
     uint8_t *o = (uint8_t *)b->data;
-    if (g_rand_answer)
+    if (g_rand_answer) {
         fill(o, n);
-    else if (g_post_cmd == FPVS_CMD_RDSHM)
+        for (size_t i = 0; g_ans_first && i < n && g_post_off + i < 4u; i++) o[i] = (uint8_t)(g_ans_first >> (8u * (g_post_off + i)));
+        assert((size_t)g_post_off + n <= sizeof g_ans);
+        memcpy(g_ans + g_post_off, o, n);
+    } else if (g_post_cmd == FPVS_CMD_RDSHM)
         dev_read(g_post_a0 + (uint32_t)g_post_off, o, n);
     else if (g_post_cmd == FPVS_CMD_TUNE_5G) {
         uint32_t w[11];
@@ -204,32 +234,44 @@ static int deliver_post(struct usbdevfs_bulktransfer *b) {
     } else if (g_post_cmd == FPVS_CMD_DSP_CTL && g_post_a0 == 1u) {
         uint8_t w[64];
         memset(w, 0, sizeof w);
-        w[0] = 1;
-        w[1] = 0;
+        wr_le32(w, g_dsp_word0);
         memcpy(o, w + g_post_off, n);
     } else memset(o, 0, n);
     g_post_off += n;
     if (g_post_off >= g_post_len) {
-        const int zlp = g_post_zlp_budget > 0;
-        if (zlp) g_post_zlp_budget--;
         g_post_len = 0u;
         g_post_off = 0u;
-        if (zlp) return 0;
-    } else if (g_post_zlp_budget > 0) {
-        g_post_zlp_budget--;
-        return 0;
     }
     return (int)n;
 }
 
+static unsigned g_fb_infos, g_fb_end;
+static int g_fb_on;
+static int fastboot_answer(struct usbdevfs_bulktransfer *b) {
+    static const char *const ends[4] = { "OKAY", "FAIL", "OKA", "DATA" };
+    const char *head = "INFO";
+    unsigned n = 4u + rnd(b->len - 3u); /* up to all there is room for */
+    if (g_fb_infos > 0u) g_fb_infos--;
+    else {
+        head = ends[g_fb_end];
+        if (g_fb_end == 2u) n = 3u;
+    }
+    fill(b->data, n);
+    memcpy(b->data, head, n < 4u ? n : 4u);
+    return (int)n;
+}
+
 static int handle_bulk_in(struct usbdevfs_bulktransfer *b) {
+    if (g_fb_on) return fastboot_answer(b);
     if (g_bulk_in_fail) {
+        g_mono_us += 1000u;
         errno = EIO;
         return -1;
     }
     if (g_drain_inject > 0u && !g_have_req && g_post_len == 0u && b->len > 0) {
         memset(b->data, 0x7au, b->len > 64u ? 64u : (unsigned)b->len);
-        g_drain_inject--;
+        if (g_drain_inject != UINT32_MAX) g_drain_inject--; /* (that many: it never stops) */
+        g_mono_us += 100u;
         return (int)(b->len > 64 ? 64 : b->len);
     }
     if (b->len > 64u && !g_have_req && g_post_len == 0u) {
@@ -250,8 +292,14 @@ static int handle_bulk_in(struct usbdevfs_bulktransfer *b) {
             g_stale_rsp = 0;
             return (int)sizeof stale;
         }
+        if (g_req.cmd == FPVS_CMD_DSP_CTL && g_req.a0 == 1u && g_dsp_status_left && --g_dsp_status_left == 0u) {
+            g_have_req = 0;
+            g_bulk_in_fail = 1;
+            errno = EIO;
+            return -1;
+        }
         struct fpvs_rsp_sim rsp;
-        uint32_t rsp_status = (uint32_t)g_rsp_status;
+        uint32_t rsp_status = g_rsp_status;
         if (g_req.cmd == FPVS_CMD_TUNE_5G && g_tune_status_once > 0) {
             rsp_status = (uint32_t)g_tune_status_once;
             g_tune_status_once = 0;
@@ -264,7 +312,7 @@ static int handle_bulk_in(struct usbdevfs_bulktransfer *b) {
         if (g_req.cmd != FPVS_CMD_WRSHM) {
             g_post_cmd = g_req.cmd;
             g_post_a0 = g_req.a0;
-            g_post_len = rsp.len;
+            g_post_len = g_ans_len = rsp.len;
             g_post_off = 0u;
         }
         g_have_req = 0;
@@ -290,6 +338,7 @@ static int handle_bulk_out(struct usbdevfs_bulktransfer *b) {
     if (b->len == (int)sizeof g_req && !g_have_req) {
         memcpy(&g_req, p, sizeof g_req);
         g_have_req = 1;
+        g_reqs++;
         g_wrshm_off = 0u;
         return (int)b->len;
     }
@@ -335,14 +384,16 @@ static int urb_reap(struct usbdevfs_urb **out, int wait) {
         size_t rem = g_stream_len > g_stream_off ? g_stream_len - g_stream_off : 0u;
         size_t take = need < rem ? need : rem;
         if (!take && !wait) break;
-        if (rnd(2u)) {
-            const size_t cap = 64u + (size_t)(rnd(512u) & ~3u);
+        if (g_urb_small || rnd(2u)) {
+            const size_t cap = g_urb_small ? 4u + (size_t)(rnd(g_urb_small) & ~3u) : 64u + (size_t)(rnd(512u) & ~3u);
             if (take > cap) take = cap;
         }
         if (take) memcpy(u->buffer, g_stream + g_stream_off, take);
         g_stream_off += take;
+        for (unsigned f = 0; take && f < g_slot_n; f++)
+            if (g_stream_off > g_slot_at[f] && g_stream_off < g_slot_at[f] + 64u) g_slot_split[f] = 1;
         u->actual_length = (int)take;
-        u->status = 0;
+        u->status = !wait && g_urb_fail_at && --g_urb_fail_at == 0u ? -EPROTO : 0;
         g_urbs[i].busy = 0;
         *out = u;
         return 0;
@@ -396,7 +447,9 @@ static int test_poll(struct pollfd *fds, nfds_t nfds, int timeout) {
             return 1;
         }
     }
-    return poll(fds, nfds, timeout);
+    const int n = poll(fds, nfds, 0); /* no waiting: only the fake clock goes on */
+    if (n == 0 && timeout > 0) g_mono_us += (uint64_t)timeout * 1000u;
+    return n;
 }
 
 static int test_usleep(useconds_t us) {
@@ -458,7 +511,11 @@ static void sim_reset(void) {
     g_post_len = g_post_off = 0;
     g_rsp_magic = (int)FPVS_MAGIC;
     g_rsp_bad_cmd = 0;
-    g_rsp_status = 0;
+    g_rsp_status = 0u;
+    g_reqs = 0u;
+    g_ans_len = g_ans_first = 0u;
+    g_dsp_word0 = 1u;
+    g_dsp_status_left = 0u;
     g_rsp_len_override = -1;
     g_tune_status_once = 0;
     g_bulk_out_fail = 0;
@@ -471,6 +528,9 @@ static void sim_reset(void) {
     g_drain_inject = 0;
     g_stream = NULL;
     g_stream_len = g_stream_off = 0u;
+    g_slot_n = 0u;
+    memset(g_slot_split, 0, sizeof g_slot_split);
+    g_urb_fail_at = g_urb_small = 0u;
     g_stream_rsp_len = 0u;
     g_urb_n = 0;
     memset(g_urbs, 0, sizeof g_urbs);
@@ -483,30 +543,34 @@ static uint32_t shm_addr(unsigned seed_off) {
 
 static volatile unsigned g_sink;
 static const uint8_t *g_wire;
-static size_t g_wire_len;
-static unsigned g_slots_seen, g_rand_slots, g_rand_cut, g_rand_bad;
+static unsigned g_slots_seen, g_rand_slots, g_rand_cut, g_rand_bad, g_rand_err, g_splices, g_answers[2]; /* of the answers: refused, taken */
 
 static int slot_cb(const uint8_t slot[S2_FIQ_SLOT_BYTES], void *ctx) {
     (void)ctx;
-    const uint8_t *w = g_wire + (size_t)g_slots_seen * g_wire_len;
-    if (g_wire_len == (size_t)S2_FIQ_SLOT_BYTES) {
+    assert(g_slots_seen < g_slot_n);
+    const uint8_t *w = g_wire + g_slot_at[g_slots_seen];
+    const size_t wire_len = g_slot_at[g_slots_seen + 1u] - g_slot_at[g_slots_seen];
+    if (wire_len == (size_t)S2_FIQ_SLOT_BYTES) {
         assert(!memcmp(slot, w, S2_FIQ_SLOT_BYTES));
-    } else if (g_wire_len == (size_t)S2_FIQ_SLOT_BYTES / 2u) {
+    } else if (wire_len == (size_t)S2_FIQ_SLOT_BYTES / 2u) {
         /* a half slot: its end is the slot's end from the telemetry on */
         const size_t tail = (size_t)S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF;
-        assert(!memcmp(slot, w, g_wire_len - tail));
-        assert(!memcmp(slot + S2_FIQ_TLM_OFF, w + g_wire_len - tail, tail));
+        assert(!memcmp(slot, w, wire_len - tail));
+        assert(!memcmp(slot + S2_FIQ_TLM_OFF, w + wire_len - tail, tail));
     } else {
         /* a short slot: up to these words, then the telemetry and the last word */
-        const size_t tlm = g_wire_len == (size_t)S2_WIRE_WORDS ? S2_WIRE_WORDS_TLM : FPVOS_BURST_SLOT_TLM;
+        const size_t tlm = wire_len == (size_t)S2_WIRE_WORDS ? S2_WIRE_WORDS_TLM : FPVOS_BURST_SLOT_TLM;
         assert(!memcmp(slot, w, tlm));
         assert(!memcmp(slot + S2_FIQ_TLM_OFF, w + tlm, S2_WIRE_TLM_BYTES));
-        assert(!memcmp(slot + S2_FIQ_SLOT_BYTES - 4u, w + g_wire_len - 4u, 4u));
+        assert(!memcmp(slot + S2_FIQ_SLOT_BYTES - 4u, w + wire_len - 4u, 4u));
     }
+    if (g_slot_split[g_slots_seen]) g_split_head++;
     g_slots_seen++;
     for (size_t i = 0; i < S2_FIQ_SLOT_BYTES; i++) g_sink += slot[i];
     s2_sched_tlm tlm;
     s2_sched_tlm_from_slot(slot, &tlm);
+    assert(tlm.cur_gen == rd_le32_test(slot + S2_FIQ_TLM_OFF));
+    assert(tlm.done == rd_le32_test(slot + S2_FIQ_TLM_OFF + 13u * 4u));
     return 0;
 }
 
@@ -523,29 +587,47 @@ static size_t wire_len_for_pay(uint32_t pay) {
     return (size_t)S2_FIQ_SLOT_BYTES;
 }
 
-/* n_frames slots of one size with random bodies. cut: the stream ends early. bad: the answer's header is wrong. */
-static void fuzz_stream_once(uint32_t pay, unsigned n_frames, int duplex, int cut, int bad) {
-    const size_t wl = wire_len_for_pay(pay);
-    uint8_t *wire = malloc((size_t)n_frames * wl);
+/* n_frames slots (3 at most) with random bodies, each as long as its `pays` says. cut: the stream ends early. bad: the answer's header is wrong (1 to 4),
+ * or a transfer fails (5). */
+static void fuzz_stream_once(const uint32_t *pays, unsigned n_frames, int duplex, int cut, int bad) {
+    assert(n_frames < sizeof g_slot_at / sizeof g_slot_at[0]);
+    size_t all = 0u;
+    for (unsigned f = 0; f < n_frames; f++) {
+        g_slot_at[f] = all;
+        all += wire_len_for_pay(pays[f]);
+    }
+    g_slot_at[n_frames] = all;
+    g_slot_n = n_frames;
+    uint8_t *wire = malloc(all);
     assert(wire);
-    fill(wire, (size_t)n_frames * wl);
-    for (unsigned f = 0; f < n_frames; f++) wr_le32(wire + (size_t)f * wl + 28u, pay);
+    fill(wire, all);
+    for (unsigned f = 0; f < n_frames; f++) wr_le32(wire + g_slot_at[f] + 28u, pays[f]);
     g_wire = wire;
-    g_wire_len = wl;
     g_stream = wire;
-    g_stream_len = cut ? rnd((uint32_t)((size_t)n_frames * wl)) : (size_t)n_frames * wl;
+    g_stream_len = cut ? rnd((uint32_t)all) : all;
     g_stream_rsp_len = (uint32_t)((uint64_t)n_frames * S2_FIQ_SLOT_BYTES);
     g_stream_off = 0u;
     g_slots_seen = 0u;
     if (bad == 1) g_rsp_magic = (int)rnd(0x10000u);
     if (bad == 2) g_rsp_bad_cmd = 1;
-    if (bad == 3) g_rsp_status = 1 + (int)rnd(8u);
+    if (bad == 3) g_rsp_status = rnd(2u) ? 1u + rnd(8u) : rnd32() | 0x80000000u;
     if (bad == 4) g_stream_rsp_len += 1u + rnd(64u);
+    if (bad == 5) g_urb_fail_at = 1u + rnd(4u);
     uint32_t got = 0;
     const int rc = duplex
         ? s2_bridge_stream_duplex(0u, n_frames, slot_cb, NULL, duplex_pull_noop, NULL, NULL, &got, 2000)
         : s2_bridge_stream_fiq_cb(0u, n_frames, slot_cb, NULL, NULL, &got, 2000);
-    const unsigned whole = bad ? 0u : (unsigned)(g_stream_len / wl);
+    if (bad == 5) { /* what came before it counts, and no more */
+        const int hit = g_urb_fail_at == 0u;
+        assert((rc == 0) == !hit && got == g_slots_seen && got <= n_frames && g_slot_at[got] <= g_stream_off);
+        assert(hit || got == n_frames);
+        g_rand_err += (unsigned)hit;
+        free(wire);
+        g_stream = NULL;
+        return;
+    }
+    unsigned whole = 0u;
+    while (!bad && whole < n_frames && g_slot_at[whole + 1u] <= g_stream_len) whole++;
     assert((rc == 0) == (!bad && !cut));
     assert(got == whole && g_slots_seen == whole);
     free(wire);
@@ -557,76 +639,178 @@ static void fuzz_stream_random(void) {
         S2_FIQ_WORDS_BYTES, (uint32_t)S2_FIQ_BURST_BYTES, S2_FIQ_DDC_BYTES,
         S2_FIQ_BINS_BYTES, S2_FIQ_PAYLOAD_BYTES, S2_FIQ_SEEK_BYTES
     };
-    const uint32_t pay = rnd(4u) ? pays[rnd(6u)] : rnd(0x20000u);
+    if (rnd(2u)) g_urb_small = 40u + rnd(1000u);
+    uint32_t pay[3];
+    const int mixed = rnd(2u) != 0u; /* slots of more than one length: the radio changes what it sends */
+    for (unsigned f = 0; f < 3u; f++) pay[f] = f && !mixed ? pay[0] : rnd(4u) ? pays[rnd(6u)] : rnd(0x20000u);
     const unsigned n = 1u + rnd(3u);
-    const int duplex = rnd(4u) == 0u, bad = rnd(6u) ? 0 : 1 + (int)rnd(4u), cut = !bad && rnd(5u) == 0u;
+    const int duplex = rnd(4u) == 0u, bad = rnd(4u) ? 0 : 1 + (int)rnd(5u), cut = !bad && rnd(5u) == 0u;
     fuzz_stream_once(pay, n, duplex, cut, bad);
+    if (bad == 5) return;
     if (bad) g_rand_bad++;
     else if (cut) g_rand_cut++;
     else g_rand_slots++;
 }
 
-/* Every command whose answer is parsed, with a random status, length and content */
+/* Word `i` of the last answer, 0 from its end on */
+static uint32_t ans_word(uint32_t i) {
+    return (i + 1u) * 4u <= g_ans_len ? rd_le32_test(g_ans + i * 4u) : 0u;
+}
+
+/* An answer to a command that takes one length only: as long as that, shorter or longer. Returns whether it is to be taken */
+static int answer_len(uint32_t takes) {
+    const uint32_t len = rnd(2u) ? takes : rnd(takes + 5u);
+    g_rsp_len_override = (int)len;
+    const int ok = len == takes && g_rsp_status == 0u;
+    g_answers[ok]++;
+    return ok;
+}
+
+/* Every command whose answer is parsed, with a random status, length and content. What comes out is held against the bytes
+ * that were sent, by the layouts in s2_loader.h. */
 static void fuzz_answer(void) {
     g_rand_answer = 1;
-    g_rsp_status = rnd(3u) ? 0 : 1 + (int)rnd(8u);
-    const uint32_t which = rnd(9u);
+    if (rnd(3u) == 0u) g_rsp_status = rnd(2u) ? 1u + rnd(8u) : rnd32() | rnd(2u) << 31 | 1u;
+    if (rnd(2u)) g_post_chunk_cap = 1 + (int)rnd(40u);
+    if (rnd(4u) == 0u) g_post_zlp_budget = 1 + (int)rnd(8u);
     uint8_t buf[64];
-    switch (which) {
+    switch (rnd(11u)) {
     case 0: {
         s2_l1c_stat st;
-        (void)s2_bridge_l1c_stat(&st, 500);
+        const int ok = answer_len(128u);
+        assert((s2_bridge_l1c_stat(&st, 500) == 0) == ok);
+        if (ok) {
+            assert(st.magic == ans_word(0u) && st.last_banks[3] == ans_word(11u) && st.rfc_last_dcnt == ans_word(19u));
+            assert(st.rfc_sample[5] == ans_word(25u) && st.ap_tx_err == ans_word(31u));
+        }
         break;
     }
     case 1: {
         s2_tx_info info;
-        g_rsp_len_override = rnd(2u) ? (int)rnd(49u) : -1;
-        (void)s2_bridge_tx_info(&info, 500);
+        const int ok = answer_len(44u);
+        assert((s2_bridge_tx_info(&info, 500) == 0) == ok);
+        if (ok) assert(info.tx_buf_base == ans_word(0u) && info.band4_tx_gain[3] == ans_word(9u) && info.staged_samples == ans_word(10u));
         break;
     }
     case 2: {
         struct fpvos_l1c_tx_tlm tlm;
-        g_rsp_len_override = rnd(2u) ? (int)rnd((uint32_t)sizeof tlm + 5u) : -1;
-        (void)s2_bridge_tx_pwr_query(&tlm, 500);
+        const int ok = answer_len((uint32_t)sizeof tlm), rc = s2_bridge_tx_pwr_query(&tlm, 500);
+        assert(ok ? rc == 0 : rc < 0);
+        if (ok) assert(!memcmp(&tlm, g_ans, sizeof tlm));
         break;
     }
     case 3: {
         s2_sched_tlm tlm;
-        g_rsp_len_override = (int)rnd(85u);
-        (void)s2_bridge_sched_stop(&tlm, 600);
+        memset(&tlm, 0xee, sizeof tlm);
+        const uint32_t len = rnd(3u) ? rnd(85u) : 64u + rnd(17u);
+        g_rsp_len_override = (int)len;
+        assert((s2_bridge_sched_stop(&tlm, 600) == 0) == (len <= 80u && g_rsp_status == 0u));
+        if (len > 80u) break;
+        /* 16 words or none, and the last 4 or none of these */
+        assert(tlm.cur_gen == (len >= 64u ? ans_word(0u) : 0u) && tlm.done == (len >= 64u ? ans_word(13u) : 0u));
+        assert(tlm.enabled == (len >= 64u && ans_word(14u) == FPVOS_SCHED_MAGIC));
+        assert(tlm.slot_state[0] == (len >= 64u ? ans_word(15u) & 15u : 0u));
+        assert(tlm.duplex_writes == (len >= 80u ? ans_word(16u) : 0u) && tlm.heartbeat == (len >= 80u ? ans_word(19u) : 0u));
         break;
     }
     case 4: {
         uint32_t w[16];
-        g_rsp_len_override = rnd(2u) ? (int)rnd(69u) : -1;
-        (void)s2_bridge_dsp_status(w, 500);
+        const int ok = answer_len(64u);
+        assert((s2_bridge_dsp_status(w, 500) == 0) == ok);
+        if (ok) assert(!memcmp(w, g_ans, sizeof w));
         break;
     }
     case 5: {
-        const int len = (int)rnd(21u);
-        g_rsp_len_override = len;
-        const uint32_t status = (uint32_t)g_rsp_status;
-        const int rc = s2_bridge_read_shm(shm_addr(rnd(4096u)), buf, 16u, 600);
-        if (len != 16 || status != 0u) assert(rc != 0);
+        const int ok = answer_len(16u);
+        assert((s2_bridge_read_shm(shm_addr(rnd(4096u)), buf, 16u, 600) == 0) == ok);
+        if (ok) assert(!memcmp(buf, g_ans, 16u));
         break;
     }
     case 6:
         s2_dsp_image_report();
         break;
     case 7:
-        assert(s2_bridge_burst_check() != 0); /* random bytes are not the image regression_burst_check() left there */
+        assert(s2_bridge_burst_check() != 0); /* random bytes are not the image path_burst_check() left there */
         break;
+    case 8: {
+        s2_rx_stats st;
+        const int ok = answer_len(44u);
+        assert((s2_bridge_tune_5g(5130u + rnd(839u), rnd(8u), &st, 800) == 0) == ok);
+        if (ok) assert(st.cur_nf == ans_word(0u) && st.rx_power[3] == ans_word(5u) && st.search_br == ans_word(10u));
+        break;
+    }
+    case 9: { /* the splice's own word for done is 1 */
+        uint32_t spi[2], desc[5];
+        fill((uint8_t *)spi, sizeof spi);
+        fill((uint8_t *)desc, sizeof desc);
+        s2_rfc_splice_res res;
+        memset(&res, 0xee, sizeof res);
+        const uint32_t untouched = res.status;
+        if (rnd(3u)) g_ans_first = 1u;
+        const int ok = answer_len(24u), rc = s2_bridge_rfc_splice(rnd32(), spi, 2u, desc, 5u, &res, 400);
+        assert((rc == 0) == (ok && ans_word(0u) == 1u) && g_reqs == 1u); /* and it is never sent a second time */
+        if (g_rsp_len_override == 24) {
+            assert(res.status == ans_word(0u) && res.exec_bb28 == ans_word(1u) && res.rfc_calls == ans_word(2u));
+            assert(res.rfc_idle_slots == ans_word(3u) && res.rfc_splices_ok == ans_word(4u) && res.rfc_splices_err == ans_word(5u));
+        } else assert(res.status == untouched && res.rfc_splices_err == untouched);
+        if (rc == 0) g_splices++;
+        break;
+    }
     default: {
         uint32_t magic = 0xdeadbeefu, tbl[25 * 5 + 1];
         fill((uint8_t *)tbl, sizeof tbl);
         dev_write((uint32_t)TG_S2DSP_IPC_TABLE_BASE, &magic, sizeof magic);
         dev_write((uint32_t)TG_S2DSP_IPC_TABLE_BASE + 4u, tbl, sizeof tbl);
         g_rand_answer = 0;
+        g_rsp_status = 0u;
         g_tune_status_once = 1 + (int)rnd(8u);
-        (void)s2_bridge_tune_5g(5130u + rnd(839u), rnd(8u), NULL, 800);
+        assert(s2_bridge_tune_5g(5130u + rnd(839u), rnd(8u), NULL, 800) < 0);
         break;
     }
     }
+}
+
+/* What the bootloader's console says to "dw": noise, the words asked for (or fewer, or none), the prompt (or not) */
+static unsigned g_lk_ok, g_lk_short;
+static void fuzz_console(void) {
+    int s[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0);
+    const uint32_t addr = rnd32(), three = rnd(2u), n = rnd(4u), prompt = rnd(5u) != 0u;
+    const uint32_t want[3] = { rnd32(), rnd32(), rnd32() };
+    char text[4096];
+    int at = 0;
+    const int noise = rnd(3u) ? (int)rnd(400u) : (int)rnd(3000u); /* up to more than the reader keeps */
+    for (int i = 0; i < noise; i++) text[at++] = (char)('g' + (int)rnd(20u));
+    at += sprintf(text + at, rnd(2u) ? "\r\n0x%08x:" : "\r\n0x%08X:", (unsigned)addr);
+    for (uint32_t i = 0; i < n; i++) at += sprintf(text + at, rnd(2u) ? " %08x" : " %08X", (unsigned)want[i]);
+    at += sprintf(text + at, "\r\n%s", prompt ? "] " : "");
+    assert(write(s[1], text, (size_t)at) == at);
+    uint32_t w[3] = { 1u, 2u, 3u };
+    const int rc = three ? lk_read_3words(s[0], addr, &w[0], &w[1], &w[2]) : lk_read_word(s[0], addr, &w[0]);
+    const uint32_t need = three ? 3u : 1u;
+    if (!prompt || n < need) {
+        assert(rc < 0);
+        g_lk_short++;
+    } else if (noise < 400) {
+        assert(rc == 0 && !memcmp(w, want, need * sizeof w[0]));
+        g_lk_ok++;
+    }
+    close(s[0]);
+    close(s[1]);
+}
+
+/* What fastboot answers: "INFO" any number of times, then what was waited for, something else, or too little */
+static unsigned g_fb_ok, g_fb_no;
+static void fuzz_fastboot(void) {
+    const unsigned infos = rnd(3u) ? rnd(6u) : 60u + rnd(8u), end = rnd(4u);
+    g_fb_infos = infos;
+    g_fb_end = end;
+    g_fb_on = 1;
+    const int rc = fb_expect(FAKE_USB_FD, "OKAY", 100);
+    g_fb_on = 0;
+    assert((rc == 0) == (end == 0u && infos < 64u)); /* it gives up after 64 */
+    if (rc == 0) g_fb_ok++;
+    else g_fb_no++;
 }
 
 static void fuzz_xfer(unsigned kind, uint32_t param) {
@@ -641,7 +825,7 @@ static void fuzz_xfer(unsigned kind, uint32_t param) {
         dev_write(addr, buf, len);
         g_post_zlp_budget = (int)(1u + (param & 3u));
         g_post_chunk_cap = (int)(8u + (param & 7u));
-        assert(s2_bridge_read_shm(addr, buf, len, 1200) == 0);
+        assert(s2_bridge_read_shm(addr, buf, len, 1200) == 0 && g_reqs == 1u); /* at once, not on a second try */
         for (size_t i = 0; i < len; i++) assert(buf[i] == (uint8_t)(0xa0u + i));
         break;
     }
@@ -653,10 +837,10 @@ static void fuzz_xfer(unsigned kind, uint32_t param) {
         break;
     }
     case 2:
-        g_rsp_status = (int)(1u + (param & 7u));
+        g_rsp_status = 1u + (param & 7u);
         g_rsp_magic = (int)FPVS_MAGIC;
         (void)s2_bridge_tune_5g(5130u + (param % 839u), param & 7u, NULL, 800);
-        g_rsp_status = 0;
+        g_rsp_status = 0u;
         break;
     case 3:
         g_drain_inject = 2u;
@@ -730,7 +914,7 @@ static void fuzz_xfer(unsigned kind, uint32_t param) {
     }
 }
 
-static void regression_slot_copy_normalized(void) {
+static void path_slot_copy_normalized(void) {
     uint8_t src[S2_FIQ_SLOT_BYTES], dst[S2_FIQ_SLOT_BYTES];
     memset(src, 0, sizeof src);
     wr_le32(src + 28u, S2_FIQ_WORDS_BYTES);
@@ -741,7 +925,7 @@ static void regression_slot_copy_normalized(void) {
     assert(dst[S2_FIQ_TLM_OFF] == 0x5c);
 }
 
-static void regression_tune_ipc_diag(void) {
+static void path_tune_ipc_diag(void) {
     sim_reset();
     usb_sysfs_setup();
     uint32_t magic = 0xdeadbeefu;
@@ -750,7 +934,7 @@ static void regression_tune_ipc_diag(void) {
     assert(s2_bridge_tune_5g(5800u, 0u, NULL, 1200) < 0);
 }
 
-static void regression_dsp_report(void) {
+static void path_dsp_report(void) {
     sim_reset();
     usb_sysfs_setup();
     uint32_t zero = 0u;
@@ -761,7 +945,7 @@ static void regression_dsp_report(void) {
     s2_dsp_image_report();
 }
 
-static void regression_burst_check(void) {
+static void path_burst_check(void) {
     sim_reset();
     usb_sysfs_setup();
     uint8_t boot[64];
@@ -781,7 +965,7 @@ static void regression_burst_check(void) {
     assert(s2_bridge_burst_check() == 0);
 }
 
-static void regression_stale_discarded(void) {
+static void path_stale_discarded(void) {
     sim_reset();
     usb_sysfs_setup();
     uint8_t got[32];
@@ -793,7 +977,7 @@ static void regression_stale_discarded(void) {
     assert(got[15] == 0x53u);
 }
 
-static void regression_zlp_payload(void) {
+static void path_zlp_payload(void) {
     sim_reset();
     usb_sysfs_setup();
     uint8_t expect[24], got[24];
@@ -801,11 +985,11 @@ static void regression_zlp_payload(void) {
     dev_write(shm_addr(0x3000u), expect, sizeof expect);
     g_post_chunk_cap = 8;
     g_post_zlp_budget = 1;
-    assert(s2_bridge_read_shm(shm_addr(0x3000u), got, sizeof got, 1200) == 0);
+    assert(s2_bridge_read_shm(shm_addr(0x3000u), got, sizeof got, 1200) == 0 && g_reqs == 1u);
     assert(memcmp(got, expect, sizeof expect) == 0);
 }
 
-static void regression_xfer_fail_data(void) {
+static void path_xfer_fail_data(void) {
     sim_reset();
     usb_sysfs_setup();
     g_fail_data_after = 1;
@@ -813,7 +997,7 @@ static void regression_xfer_fail_data(void) {
     assert(s2_bridge_write_shm(shm_addr(0xa000u), b, sizeof b, 400) < 0);
 }
 
-static void regression_sched_tlm_ext(void) {
+static void path_sched_tlm_ext(void) {
     sim_reset();
     usb_sysfs_setup();
     s2_sched_tlm tlm;
@@ -824,6 +1008,92 @@ static void regression_sched_tlm_ext(void) {
     assert(tlm.duplex_rejects == 2u);
     assert(tlm.txdfe_hold == 1u);
     assert(tlm.heartbeat == 4u);
+}
+
+/* What s2_dsp_image_report() prints */
+static void dsp_report_text(char *out, size_t cap) {
+    FILE *was = stdout, *f = tmpfile();
+    assert(f && fflush(stdout) == 0);
+    stdout = f;
+    s2_dsp_image_report();
+    stdout = was;
+    rewind(f);
+    const size_t n = fread(out, 1u, cap - 1u, f);
+    out[n] = 0;
+    fclose(f);
+}
+
+/* An image that failed to start is read back and compared with what was sent */
+static void path_dsp_verify(void) {
+    sim_reset();
+    usb_sysfs_setup();
+    uint8_t boot[62], image[5001]; /* neither a multiple of 4, one of more than one read */
+    memset(boot, 0x31, sizeof boot);
+    memset(image, 0x42, sizeof image);
+    assert(s2_bridge_dsp_image(boot, sizeof boot, image, sizeof image) == 0);
+    char text[2048];
+    g_dsp_word0 = 3u;
+    dsp_report_text(text, sizeof text);
+    assert(strstr(text, "dsp: FAILED") && strstr(text, "bootstrap") && strstr(text, "62 B) reads back intact") && strstr(text, "5001 B) reads back intact"));
+    const uint8_t wrong = 0x43u;
+    dev_write((uint32_t)TG_S2DSP_DSP_IMAGE_BASE + 5000u, &wrong, 1u);
+    dsp_report_text(text, sizeof text);
+    assert(strstr(text, "CORRUPTED (1/5001 B, first +0x1388: got 00000043 want 00000042)"));
+}
+
+/* The report read its second status also when there was none, and called the L1C stopped or running by that */
+static void regression_dsp_second_status(void) {
+    sim_reset();
+    usb_sysfs_setup();
+    char text[2048];
+    g_dsp_status_left = 2u;
+    dsp_report_text(text, sizeof text);
+    assert(strstr(text, "dsp: armed") && strstr(text, "L1C not read"));
+    sim_reset();
+    dsp_report_text(text, sizeof text);
+    assert(strstr(text, "L1C STOPPED"));
+}
+
+/* A status of 0x80000000 had no negative (undefined), and one above that gave a number that is no error */
+static void regression_tx_pwr_status(void) {
+    static const struct { uint32_t status; int rc; } k[] = {
+        { 0u, 0 }, { 1u, -1 }, { 8u, -8 }, { 0x7fffffffu, -0x7fffffff }, { 0x80000000u, -1 }, { 0x80000001u, -1 }, { 0xffffffffu, -1 },
+    };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+        sim_reset();
+        usb_sysfs_setup();
+        struct fpvos_l1c_tx_tlm tlm;
+        g_rsp_status = k[i].status;
+        assert(s2_bridge_tx_pwr_query(&tlm, 500) == k[i].rc);
+    }
+}
+
+/* A radio that never stops sending kept the drain before the next command going for ever */
+static void regression_drain_ends(void) {
+    sim_reset();
+    usb_sysfs_setup();
+    g_drain_inject = UINT32_MAX;
+    const uint64_t from = g_mono_us;
+    bridge_drain(FAKE_USB_FD, (int)TG_S2DSP_USB_EP_IN, 1);
+    assert(g_mono_us - from >= 1500000u && g_mono_us - from < 1600000u);
+}
+
+/* The console's line without a number counted as a word of 0 */
+static void regression_console_no_number(void) {
+    static const struct { const char *text; int rc; uint32_t w; } k[] = {
+        { "0x40001000: 0000beef\r\n] ", 0, 0xbeefu }, { "0x40001000: 00000000\r\n] ", 0, 0u }, { "0x40001000:\r\n] ", -1, 7u },
+        { "0x40001004: 0000beef\r\n] ", -1, 7u }, { "] ", -1, 7u }, { "0x40001000: 0000beef\r\n", -1, 7u },
+    };
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
+        int s[2];
+        assert(socketpair(AF_UNIX, SOCK_STREAM, 0, s) == 0);
+        const ssize_t n = (ssize_t)strlen(k[i].text);
+        assert(write(s[1], k[i].text, (size_t)n) == n);
+        uint32_t w = 7u;
+        assert(lk_read_word(s[0], 0x40001000u, &w) == k[i].rc && w == k[i].w);
+        close(s[0]);
+        close(s[1]);
+    }
 }
 
 static void assert_hit(const struct s2_fuzz_usb_hit *h) {
@@ -849,24 +1119,31 @@ static void assert_hit(const struct s2_fuzz_usb_hit *h) {
     assert(h->stream_duplex);
     assert(h->tune_ipc_diag);
     assert(h->dsp_report);
+    assert(h->dsp_verify);
     assert(h->burst_check);
 }
 
 int main(void) {
+    setvbuf(stdout, NULL, _IOLBF, 0); /* so that the counts are there when an assertion fails */
     char root[] = "/tmp/s2_usb_fuzz_XXXXXX";
     assert(mkdtemp(root));
     assert(chdir(root) == 0);
     usb_sysfs_setup();
 
     memset(&s2_fuzz_usb_hit, 0, sizeof s2_fuzz_usb_hit);
-    regression_slot_copy_normalized();
-    regression_tune_ipc_diag();
-    regression_dsp_report();
-    regression_burst_check();
-    regression_stale_discarded();
-    regression_zlp_payload();
-    regression_xfer_fail_data();
-    regression_sched_tlm_ext();
+    path_slot_copy_normalized();
+    path_tune_ipc_diag();
+    path_dsp_report();
+    path_burst_check();
+    path_stale_discarded();
+    path_zlp_payload();
+    path_xfer_fail_data();
+    path_sched_tlm_ext();
+    path_dsp_verify();
+    regression_dsp_second_status();
+    regression_tx_pwr_status();
+    regression_drain_ends();
+    regression_console_no_number();
 
     static const uint32_t pays[] = {
         S2_FIQ_WORDS_BYTES, (uint32_t)S2_FIQ_BURST_BYTES, S2_FIQ_DDC_BYTES,
@@ -875,14 +1152,15 @@ int main(void) {
     for (unsigned k = 0; k < 6u; k++) {
         sim_reset();
         usb_sysfs_setup();
-        fuzz_stream_once(pays[k], 1u + (k & 1u), 0, 0, 0);
+        fuzz_stream_once((const uint32_t[]){ pays[k], pays[k] }, 1u + (k & 1u), 0, 0, 0);
     }
     sim_reset();
     usb_sysfs_setup();
-    fuzz_stream_once(S2_FIQ_WORDS_BYTES, 2u, 1, 0, 0);
+    fuzz_stream_once((const uint32_t[]){ S2_FIQ_WORDS_BYTES, S2_FIQ_WORDS_BYTES }, 2u, 1, 0, 0);
 
     /* from here on the random rounds have to reach the deep paths themselves */
     memset(&s2_fuzz_usb_hit, 0, sizeof s2_fuzz_usb_hit);
+    g_split_head = 0u;
 
     for (unsigned s = 0; s < 2u; s++) {
         g_rng = s ? SEED1 : SEED0;
@@ -893,7 +1171,9 @@ int main(void) {
             fuzz_xfer(rnd(14u) + r, param);
             sim_reset();
             fuzz_answer();
-            if (r % 25u == 0u) {
+            fuzz_console();
+            fuzz_fastboot();
+            if (r % 5u == 0u) {
                 sim_reset();
                 fuzz_stream_random();
             }
@@ -911,7 +1191,11 @@ int main(void) {
            s2_fuzz_usb_hit.xfer_status, s2_fuzz_usb_hit.stream_slots, s2_fuzz_usb_hit.stream_duplex,
            s2_fuzz_usb_hit.tune_ipc_diag, s2_fuzz_usb_hit.dsp_report, s2_fuzz_usb_hit.burst_check, g_sink);
     assert_hit(&s2_fuzz_usb_hit);
-    assert(g_rand_slots && g_rand_cut && g_rand_bad);
+    printf("s2_usb_fuzz: streams whole %u cut %u bad %u failed %u, split heads %u; answers taken %u refused %u; console %u/%u fastboot %u/%u verify %u\n",
+           g_rand_slots, g_rand_cut, g_rand_bad, g_rand_err, g_split_head, g_answers[1], g_answers[0], g_lk_ok, g_lk_short, g_fb_ok, g_fb_no,
+           s2_fuzz_usb_hit.dsp_verify);
+    assert(g_rand_slots && g_rand_cut && g_rand_bad && g_rand_err && g_split_head);
+    assert(g_answers[0] && g_answers[1] && g_splices && g_lk_ok && g_lk_short && g_fb_ok && g_fb_no);
 
     dev_free_all();
     char cmd[96];

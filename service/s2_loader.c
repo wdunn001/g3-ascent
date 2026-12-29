@@ -370,7 +370,10 @@ static int lk_read_word(int fd, uint32_t addr, uint32_t *val) {
     for (char *q = out; *q; q++) if (*q >= 'A' && *q <= 'F') *q = (char)(*q + 32);
     char *p = strstr(out, tag);
     if (!p) return -1;
-    *val = (uint32_t)strtoul(p + strlen(tag), NULL, 16);
+    char *cur = p + strlen(tag), *end = NULL;
+    const uint32_t v = (uint32_t)strtoul(cur, &end, 16);
+    if (!end || end == cur) return -1; /* no number there: not a 0 */
+    *val = v;
     return 0;
 }
 
@@ -663,12 +666,12 @@ static int bridge_open(int *out_ep_in, int *out_ep_out) {
 /* Answers that nobody read: of a command whose answer was damaged, or that we gave up on. The next command would take one for its own. */
 static int g_bridge_stale_ms;
 
-/* Waits up to wait_ms for the first of them, then reads until none comes for 20 ms. */
+/* Waits up to wait_ms for the first of them, then reads until none comes for 20 ms; 1.5 s more at most, should it never stop. */
 static void bridge_drain(int fd, int ep_in, int wait_ms) {
     static uint8_t junk[16384];
-    const uint64_t end = mono_us() + (uint64_t)wait_ms * 1000u;
+    const uint64_t end = mono_us() + (uint64_t)wait_ms * 1000u, last = end + 1500000u;
     int any = 0;
-    for (;;) {
+    while (mono_us() < last) {
         if (usb_bulk(fd, ep_in, junk, (unsigned)sizeof junk, 20) >= 0) {
             any = 1;
             S2_FUZZ_HIT(xfer_drain);
@@ -853,6 +856,7 @@ static void dsp_ref_save(uint8_t **dst, size_t *dst_len, const uint8_t *src, siz
 
 static void verify_dsp_shm(uint32_t addr, const uint8_t *ref, size_t len, const char *what) {
     if (!ref || len == 0u) return;
+    S2_FUZZ_HIT(dsp_verify);
     uint8_t got[4096];
     size_t diff = 0u, first = len;
     uint32_t first_got = 0u, first_want = 0u;
@@ -892,7 +896,7 @@ void s2_dsp_image_report(void) {
     const uint32_t state = w[0] & 3u, failed_starts = (w[0] >> 8) & 0xffu;
     if (state == 0u) return;
     usleep(20000);
-    (void)s2_bridge_dsp_status(w2, 1000);
+    const int again = s2_bridge_dsp_status(w2, 1000) == 0;
     (void)s2_bridge_read_shm((uint32_t)TG_S2DSP_L1C_ASSERT_FLAG_SHM, &flag, 4u, 1000);
     const int pmu_ok =
         s2_bridge_read_shm((uint32_t)TG_S2DSP_DSP_PMU_BASE + 0x020u, &dsp_pll, 4u, 1000) == 0 &&
@@ -905,7 +909,7 @@ void s2_dsp_image_report(void) {
         printf(", pll=%08x(m=%u,lk=%u) div=%04x sel=%04x",
                dsp_pll, dsp_pll & 0xfffu, (dsp_pll >> 31) & 1u, dsp_div & 0xffffu, dsp_sel & 0xffffu);
     }
-    printf(", L1C %s (assert %08x)\n", w2[14] != w[14] && w2[15] != w[15] ? "runs" : "STOPPED", flag);
+    printf(", L1C %s (assert %08x)\n", !again ? "not read" : w2[14] != w[14] && w2[15] != w[15] ? "runs" : "STOPPED", flag);
     if (state == 3u || failed_starts > 0u) {
         printf("dsp: diag mb=%08x/%08x jobs=%u vec=%08x stall=%u c44b=%u\n",
                w[9], w[10], w[11], w[12], w[13], w[7]);
@@ -1526,7 +1530,8 @@ static int tx_pwr_rpc(uint32_t op, const uint32_t *args, size_t nwords,
                             args, nwords * 4u, &tmp, sizeof tmp, &got, &st, timeout_ms);
     if (out && got == sizeof tmp) *out = tmp;
     if (rc < 0 || got != sizeof tmp) return -1;
-    return (st == FPVOS_L1C_OK) ? 0 : -(int)st;
+    if (st == FPVOS_L1C_OK) return 0;
+    return st <= 0x7fffffffu ? -(int)st : -1; /* a larger one is no code of the L1C, and its negative no error */
 }
 
 int s2_bridge_tx_pwr_query(struct fpvos_l1c_tx_tlm *out, int timeout_ms) {

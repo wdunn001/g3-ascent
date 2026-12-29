@@ -35,6 +35,7 @@ struct s2_fuzz_usb_hit {
     unsigned stream_duplex;
     unsigned tune_ipc_diag;
     unsigned dsp_report;
+    unsigned dsp_verify;
     unsigned burst_check;
 };
 
