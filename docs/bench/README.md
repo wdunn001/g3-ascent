@@ -8,6 +8,9 @@ These scripts have been run against stand-ins for adb and tg only, never against
 
 ## Rules
 
+- **The procedure ends at `04-receive.sh` for now.** Nothing measures the transmitter's temperatures, so the mod refuses to transmit
+  ([why](../tx_power_and_cal.md#3-thermal-protection--duty-cycle-guard)): `03-audit.sh` fails at 1/5, 4/5 and 5/5, and `05-pair.sh` and `06-link.sh` do not start. Do not use an
+  earlier build to get around it. `09-temps.sh` checks the finding on your goggles without transmitting.
 - Do not update the goggles to 01.00.1700. There is no known way to reflash a Goggles 3.
 - **Never choose FPVOS in Select Aircraft, or "fpvOS" (channels) or "Pair fpvOS" under Mods, during this
   procedure.** The menu starts `fpvos_view session`, which always passes `--live-tx`
@@ -40,6 +43,7 @@ Goggles on, USB to the laptop.
 
 ```sh
 ./02-install.sh             # asks before enabling ADB, before previewing, before installing
+./09-temps.sh               # does anything measure the temperatures? transmits nothing
 ./03-audit.sh               # tx-safe audit, power amplifier off; must say ALL PASS
 ```
 

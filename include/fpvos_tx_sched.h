@@ -312,6 +312,28 @@ static inline int fpvos_sched_desc_safe(const uint32_t *desc, uint32_t n, uint32
     return pa_on == 0u && txdfe_on == 0u;
 }
 
+/* Whether a program certainly transmits nothing: a list of what may be in it, not of what may not. Bank selects over SPI, waits, the
+ * SPI bursts themselves and the end; the front end's pins (0x29, 0x2a), the TXDFE (0x30, 0x38) and any RFIC register are not on it. */
+static inline int fpvos_sched_prog_quiet(const uint32_t *spi, uint32_t sc, const uint32_t *desc, uint32_t dc) {
+    if (!spi || !desc) return 0;
+    for (uint32_t i = 0u; i < sc; i++) {
+        if (spi[i] != 0x0780u && (spi[i] >> 8) != 0x7cu) return 0;
+    }
+    for (uint32_t i = 0u; i < dc; i++) {
+        if ((desc[i] >> 16) != 0u && (desc[i] >> 28) != 0x9u && desc[i] != 0x10000000u) return 0;
+    }
+    return 1;
+}
+
+/* An upper bound for how long a program that comes without samples transmits: all its waits after the leading ones. At least 1. */
+static inline uint32_t fpvos_sched_desc_ticks(const uint32_t *desc, uint32_t dc) {
+    uint32_t n = 0u;
+    for (uint32_t i = FPVOS_SCHED_WAIT_IDX + FPVOS_SCHED_WAIT_WORDS; i < dc; i++) {
+        if ((desc[i] >> 28) != 0x9u) n += desc[i] & 0xffffu;
+    }
+    return n ? n : 1u;
+}
+
 /* A slot's 36-word TXDFE descriptor must DMA exactly that slot: qword offset (words 33/34)
  * relative to 0x73100000, sample count (word 35 low 18 bits) and 1024-sample symbols
  * (word 1 bits 14..23). */

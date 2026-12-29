@@ -21,7 +21,7 @@ enum { FPVOS_GATE_NONE, FPVOS_GATE_WHOLE, FPVOS_GATE_STRIPS }; /* kind */
 enum { FPVOS_GATE_FEED, FPVOS_GATE_HOLD, FPVOS_GATE_ANEW };
 
 typedef struct {
-    int      kind;
+    int      kind;     /* the decode thread sets it; another may read it, __atomic */
     uint64_t since_us; /* the first whole picture held back, 0: none */
 } fpvos_strips_gate;
 
@@ -29,20 +29,20 @@ typedef struct {
 static inline int fpvos_gate_whole(fpvos_strips_gate *g, int wanted, uint64_t now_us) {
     if (g->kind == FPVOS_GATE_WHOLE) return FPVOS_GATE_FEED;
     if (g->kind == FPVOS_GATE_NONE && !wanted) {
-        g->kind = FPVOS_GATE_WHOLE;
+        __atomic_store_n(&g->kind, FPVOS_GATE_WHOLE, __ATOMIC_RELAXED);
         return FPVOS_GATE_FEED;
     }
     if (!g->since_us) g->since_us = now_us ? now_us : 1u;
     if (g->kind == FPVOS_GATE_STRIPS) return now_us - g->since_us < FPVOS_GATE_LOST_US ? FPVOS_GATE_HOLD : FPVOS_GATE_ANEW;
     if (now_us - g->since_us < FPVOS_GATE_WAIT_US) return FPVOS_GATE_HOLD;
-    g->kind = FPVOS_GATE_WHOLE;
+    __atomic_store_n(&g->kind, FPVOS_GATE_WHOLE, __ATOMIC_RELAXED);
     return FPVOS_GATE_FEED;
 }
 
 /* A strip has come for its decoder */
 static inline int fpvos_gate_strip(fpvos_strips_gate *g) {
     if (g->kind == FPVOS_GATE_WHOLE) return FPVOS_GATE_HOLD;
-    g->kind = FPVOS_GATE_STRIPS;
+    __atomic_store_n(&g->kind, FPVOS_GATE_STRIPS, __ATOMIC_RELAXED);
     g->since_us = 0u;
     return FPVOS_GATE_FEED;
 }

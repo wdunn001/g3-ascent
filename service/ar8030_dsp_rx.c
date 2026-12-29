@@ -407,12 +407,14 @@ void ar8030_slot_ddc_run(const ar8030_slot_ddc *d, const ar8030_ci16 *in, ar8030
         for (int p = 0; p < AR8030_SLOT_PHASES; p++) {
             for (int n = 0; n < AR8030_SLOT_LANES; n++) {
                 const ar8030_ci16 *x = in + t * AR8030_SLOT_PIECE + n * AR8030_SLOT_STEP + d->first[p];
-                int sr = 0, si = 0;
+                int32_t sr = 0, si = 0;
                 for (int k = 0; k < AR8030_SLOT_TAPS; k++) {
-                    int xr = x[k].i * AR8030_SLOT_DDC_GAIN, xi = x[k].q * AR8030_SLOT_DDC_GAIN;
-                    int cr = d->c_re[p][k], ci = d->c_im[p][k];
-                    sr += (xr * cr + xi * ci) >> 15;
-                    si += (xi * cr - xr * ci) >> 15;
+                    /* The DSP keeps the low 16 bits. More than the converter's 12 bits can overflow a product here: unsigned, so
+                     * that it wraps and those 16 bits are right all the same */
+                    const uint32_t xr = (uint32_t)(x[k].i * AR8030_SLOT_DDC_GAIN), xi = (uint32_t)(x[k].q * AR8030_SLOT_DDC_GAIN);
+                    const uint32_t cr = (uint32_t)d->c_re[p][k], ci = (uint32_t)d->c_im[p][k];
+                    sr += (int32_t)(xr * cr + xi * ci) >> 15;
+                    si += (int32_t)(xi * cr - xr * ci) >> 15;
                 }
                 out->i = (int16_t)sr;
                 out->q = (int16_t)si;
@@ -469,9 +471,10 @@ void ar8030_sym0_words(const int8_t sign[AR8030_TONES_5M], uint32_t out[AR8030_T
     for (int t = 0; t < (int)AR8030_TONES_5M; t++) out[t] = (uint32_t)(sign[t] * 32767) & 0xffffu;
 }
 
-/* The DSP's complex product, a * conj(b) / 32768, rounded down */
+/* The DSP's complex product, a * conj(b) / 32768, rounded down. Two products of -32768 add up to 2^31: added as unsigned */
 static inline ar8030_ci16 mulc16(ar8030_ci16 a, ar8030_ci16 b) {
-    const ar8030_ci16 r = { (int16_t)((a.i * b.i + a.q * b.q) >> 15), (int16_t)((a.q * b.i - a.i * b.q) >> 15) };
+    const ar8030_ci16 r = { (int16_t)((int32_t)((uint32_t)(a.i * b.i) + (uint32_t)(a.q * b.q)) >> 15),
+                            (int16_t)((int32_t)((uint32_t)(a.q * b.i) - (uint32_t)(a.i * b.q)) >> 15) };
     return r;
 }
 
@@ -677,7 +680,7 @@ static int32_t soft_points(int half, int bits, const ar8030_ci16 (*z)[AR8030_TON
     int32_t limits = 0;
     /* The strongest symbol's outer point to 170..341: the others follow, a weaker one counts less */
     uint32_t size[S], most = 0u;
-    for (int s = 0; s < S; s++) most |= size[s] = (uint32_t)(by[s].i * by[s].i + by[s].q * by[s].q) >> (2 * twice[s]);
+    for (int s = 0; s < S; s++) most |= size[s] = ((uint32_t)(by[s].i * by[s].i) + (uint32_t)(by[s].q * by[s].q)) >> (2 * twice[s]);
     int up = -8;
     for (most >>= 8; up < 15 && most < 1u << 23; up++) most <<= 1;
     for (int s = 0; s < S; s++) {
@@ -687,7 +690,8 @@ static int32_t soft_points(int half, int bits, const ar8030_ci16 (*z)[AR8030_TON
         limits += limit;
         for (int t = 0; t < N; t++) {
             const int m = -(int)!seq[(t + (t >= N / 2) + PERIOD - s - half * S) % PERIOD];
-            const int x[2] = { n < 0 ? z[s][t].i >> -n : (int16_t)(z[s][t].i << n), n < 0 ? z[s][t].q >> -n : (int16_t)(z[s][t].q << n) };
+            const int x[2] = { n < 0 ? z[s][t].i >> -n : (int16_t)(uint16_t)((uint32_t)z[s][t].i << n),
+                               n < 0 ? z[s][t].q >> -n : (int16_t)(uint16_t)((uint32_t)z[s][t].q << n) };
             const int border = power[t] * f >> 15;
             for (int a = 0; a < 2; a++) {
                 const int mm = (a == 0 && s % 2 == 0 ? ~m : m) ^ (x[a] < 0 ? -1 : 0);

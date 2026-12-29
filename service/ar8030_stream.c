@@ -143,6 +143,7 @@ static int track_picture(ar8030_video_stream *s, const uint8_t *h) {
         if (diff != 0u) {
             close_strips(s);
             flush_au(s);
+            s->slices_out = 0u;
             if (diff != 1u) {
                 if (s->in_strips && s->strip_open && s->on_damage) s->on_damage(s->ctx);
                 s->hurt = 1u;
@@ -216,21 +217,33 @@ static void handle_record(ar8030_video_stream *s, const uint8_t *rec) {
     if (s->in_strips) {
         s->in_strips = s->strip_open = s->strip_got = s->strips_n = 0u;
     }
-    size_t at = find_start_code(pay, len, 0u);
-    while (at != (size_t)-1) {
-        size_t next = find_start_code(pay, len, at + 3u);
-        handle_unit(s, pay + at + 3u, (next == (size_t)-1 ? len : next) - at - 3u);
-        at = next;
+    /* A slice that came already is not put into the picture twice. */
+    const uint8_t sl = rec[AR8030_REC_SLICE];
+    const unsigned idx = sl & AR8030_SLICE_INDEX;
+    const int sliced = (sl & (AR8030_SLICE_MORE | AR8030_SLICE_LAST)) != 0u;
+    if (sliced && idx < s->slices_out) return; /* the picture is out: this is not the start of another */
+    const int dup_slice = sliced && ((s->slice_mask >> idx) & 1u);
+    if (!dup_slice) {
+        size_t at = find_start_code(pay, len, 0u);
+        while (at != (size_t)-1) {
+            size_t next = find_start_code(pay, len, at + 3u);
+            handle_unit(s, pay + at + 3u, (next == (size_t)-1 ? len : next) - at - 3u);
+            at = next;
+        }
     }
 
     /* After the payload: its first unit may just have flushed the previous picture. */
-    uint8_t sl = rec[AR8030_REC_SLICE];
-    unsigned idx = sl & AR8030_SLICE_INDEX;
-    if (sl & (AR8030_SLICE_MORE | AR8030_SLICE_LAST)) {
-        s->slice_mask |= 1u << idx;
-        if (sl & AR8030_SLICE_LAST) {
-            s->slices_n = (uint8_t)(idx + 1u);
-            if (au_complete(s)) flush_au(s); /* nothing more to wait for */
+    if (sliced) {
+        if (!dup_slice) {
+            if (s->slice_mask >> idx) s->hurt = 1u; /* behind a later slice: the decoder needs them in order */
+            s->slice_mask |= 1u << idx;
+        }
+        if (sl & AR8030_SLICE_LAST) s->slices_n = (uint8_t)(idx + 1u);
+        if ((sl & AR8030_SLICE_LAST) && au_complete(s)) { /* nothing more to wait for */
+            const uint8_t n = s->slices_n;
+            const uint64_t before = s->frames_out;
+            flush_au(s);
+            if (s->frames_out != before) s->slices_out = n; /* with nothing usable in it, it may come again */
         }
     }
 }
@@ -261,6 +274,7 @@ void ar8030_stream_reset(ar8030_video_stream *s) {
     s->pic_counter = -1;
     s->slice_mask = 0u;
     s->slices_n = 0u;
+    s->slices_out = 0u;
     s->use_records = 0u;
     s->skipping = 0u;
     s->started = 0u;

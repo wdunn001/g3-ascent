@@ -18,12 +18,17 @@
 
 /* How wide a picture of this size is at 1080 rows, 16:9 or 4:3; 0: it is not to be enlarged */
 static inline int fpvos_enlarge_width(int w, int h) {
-    if (h != 720 && h != 864) return 0;
-    return w * 9 == h * 16 ? FPVOS_ENLARGE_TO_W : w * 3 == h * 4 ? FPVOS_ENLARGE_TO_H * 4 / 3 : 0;
+    const int64_t w64 = w, h64 = h;
+    if (h64 != 720 && h64 != 864) return 0;
+    return w64 * 9 == h64 * 16 ? FPVOS_ENLARGE_TO_W
+         : w64 * 3 == h64 * 4 ? FPVOS_ENLARGE_TO_H * 4 / 3
+         : 0;
 }
 
 typedef struct {
     int    (*draw)(void *, void *);
+    int    (*device_close)(void *);
+    void    *device;
     void    *inst;
     uint32_t width;       /* what they become, by 1080 */
     uint32_t n;           /* pictures */
@@ -33,6 +38,8 @@ typedef struct {
 
 /* `hal`: libduml_hal.so, initialized; `width`: by fpvos_enlarge_width(), 0 if it is only for strips. Returns -1 if there is no engine. One thread only from here on. */
 int fpvos_enlarge_open(fpvos_enlarge *e, void *hal, int width);
+/* Closes the 2D device if opened; the instance is not destroyed (no verified HAL entry in this tree). Safe more than once; not while another thread may draw. */
+void fpvos_enlarge_close(fpvos_enlarge *e);
 /* `to`, `from`: DJI's duss_frame_buffer. Waits until it is done; not 0: an error of the engine. */
 int fpvos_enlarge_picture(fpvos_enlarge *e, void *to, void *from);
 /* Rows from_y on of `from`, as they are, to rows to_y on of `to`: `rows` of them, w wide, all even. The same thread and errors */

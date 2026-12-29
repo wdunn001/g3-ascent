@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 /*
  * fpvos_tx_pwr.h — Stock-faithful Sparrow2 Band 3/4/5 TX power-limit, unit-calibration,
- *                  live SCP thermal protection, Band 4 TX resonator/LPF, TXDFE IQMC/DC
+ *                  thermal protection (live readings only: fpvos_tx_live.h), Band 4 TX resonator/LPF, TXDFE IQMC/DC
  *                  calibration, and sliding-window duty-cycle helpers.
  *
  * Pure freestanding C (no libc, no floating-point, no 64-bit division) shared between
@@ -80,7 +80,7 @@
 #define FPVOS_TX_REJ_BAD_FREQ      (1u << 2) /* freq outside Band 3/4/5 (5470..5924 MHz) */
 #define FPVOS_TX_REJ_FORBIDDEN_CH  (1u << 3) /* pwr.bin sentinel 0x9c (-50 dBm) lockout */
 #define FPVOS_TX_REJ_AMT_UNCAL     (1u << 4) /* amt.bin bit 7 factory-cal flag missing */
-#define FPVOS_TX_REJ_THERMAL_TRIP  (1u << 5) /* SCP PA/die temp invalid or >= cutoff */
+#define FPVOS_TX_REJ_THERMAL_TRIP  (1u << 5) /* no live temperatures, or >= cutoff */
 #define FPVOS_TX_REJ_DUTY_LIMIT    (1u << 6) /* sliding-window TX duty-cycle guard active */
 #define FPVOS_TX_REJ_NOT_SOLVED    (1u << 7) /* TX power solver not yet run for channel */
 
@@ -113,9 +113,9 @@
 #define FPVOS_TX_CAL_DC_EN        (1u << 1)
 
 struct fpvos_tx_temps {
-    int16_t pa_ch0_c;    /* 0x61000540: RFIC1/FEM ch0 thermistor (deg C) */
-    int16_t pa_ch1_c;    /* 0x61000544: RFIC1/FEM ch1 thermistor (deg C) */
-    int16_t soc_die_d10; /* 0x61000714: Sparrow2 SoC TSEN (0.1 deg C) */
+    int16_t pa_ch0_c;    /* RFIC1/FEM ch0 thermistor (deg C) */
+    int16_t pa_ch1_c;    /* RFIC1/FEM ch1 thermistor (deg C) */
+    int16_t soc_die_d10; /* Sparrow2 SoC TSEN (0.1 deg C) */
     uint8_t valid;       /* 1 if all 3 sensors are in plausible physical range */
     uint8_t throttle;    /* 1 if approaching thermal limit (-6.0 dB auto-backoff) */
     uint8_t cutoff;      /* 1 if over-temperature or invalid sensor hard lockout */
@@ -142,7 +142,7 @@ struct fpvos_tx_pwr_solution {
     int8_t   amt_trim_hdb;     /* amt.bin interpolated factory TX trim (0.5 dB) */
     int8_t   temp_comp_hdb;    /* rf_nvram.bin 23-pt thermal delta (0.5 dB) */
     int8_t   cal_temp_c;       /* amt.bin factory calibration temperature (deg C) */
-    int16_t  live_temp_c;      /* live SCP PA/FEM thermistor (deg C) */
+    int16_t  live_temp_c;      /* PA/FEM thermistor (deg C) */
     uint8_t  gain_idx;         /* clamped RFIC gain table index [0..78] */
     uint8_t  rfic_tx_gain;     /* RFIC1 reg 0x17 (Ch0) / 0x3f (Ch1) value */
     uint8_t  dig_shift;        /* 0, 1, or 2 */
@@ -188,7 +188,7 @@ static inline int16_t fpvos_tx_clamp_s12(int32_t v) {
     return (int16_t)v;
 }
 
-/* Evaluate live SCP shared-SRAM thermistors (PA0/PA1 in deg C, SoC die in 0.1 deg C). */
+/* Evaluate three temperatures (PA0/PA1 in deg C, SoC die in 0.1 deg C). Whether they are new it cannot tell: fpvos_tx_live.h does. */
 static inline void fpvos_tx_temps_eval(int16_t pa0_c, int16_t pa1_c, int16_t die_d10,
                                        struct fpvos_tx_temps *out) {
     if (!out) return;
@@ -391,7 +391,7 @@ static inline void fpvos_tx_pwr_solve(const struct fpvos_tx_pwr_query *q,
     out->band = band;
     fpvos_tx_resonator_lookup(q->freq_khz, &out->res_reg45, &out->res_reg41, &out->res_b9b2_45);
 
-    /* 3. Live SCP thermal sensors & hard cutoff. */
+    /* 3. Temperatures & hard cutoff. */
     if (!temps || temps->cutoff) {
         rej |= FPVOS_TX_REJ_THERMAL_TRIP;
     }

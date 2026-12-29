@@ -46,7 +46,7 @@ volatile sig_atomic_t g_stop = 0;
 
 static void on_signal(int sig) {
     (void)sig;
-    g_stop = 1;
+    fpvos_stop();
 }
 
 static uint64_t mono_us(void) {

@@ -27,6 +27,7 @@ case "$1" in
     case "$2" in
       *ro.build.version.incremental*) echo "${STUB_FW:-38460}" ;;
       *boot_id*) echo "${STUB_BOOT:-boot-aaaa}" ;;
+      *"tx-safe temps"*) echo "tx-safe: temps: ${STUB_TEMPS:-NOT MEASURED}" ;;
       *"tx-safe audit"*) echo "tx-safe: === AUDIT COMPLETE: ${STUB_AUDIT:-ALL PASS (errors=0)} ===" ;;
       *" join "*) printf '%s\n' "join: CH 15 (5839 MHz) ${STUB_JOIN:-DRYRUN (RF OFF) gain=0x15, ground 01020304, rhythm LOCKED}" ;;
       # the goggles' adbd passes no exit code on (tg's own adb.ts echoes it): answers are text
@@ -69,7 +70,7 @@ run() {
 
 CASE="dry run calls nothing"
 mk_kit
-for s in 01-build-kit.sh 02-install.sh 03-audit.sh 04-receive.sh 05-pair.sh 06-link.sh 07-collect.sh 08-rollback.sh; do
+for s in 01-build-kit.sh 02-install.sh 03-audit.sh 04-receive.sh 05-pair.sh 06-link.sh 07-collect.sh 08-rollback.sh 09-temps.sh; do
   CASE="dry run: $s"
   run "$s" '' --dry-run
   rc_is 0; nocalls; says "dry-run"
@@ -125,6 +126,15 @@ STUB_NOBIN=1 run 03-audit.sh 'yes\n'
 rc_fails; hasnt "tx-safe audit"
 STUB_NOBIN=1 run 04-receive.sh 'yes\n'
 rc_fails; hasnt " join "
+
+CASE="temps: asks first, never transmits, says what it found"
+mk_kit
+run 09-temps.sh 'no\n'
+rc_fails; hasnt "tx-safe temps"
+run 09-temps.sh 'yes\n'
+rc_is 0; has "tx-safe temps --seconds=60"; hasnt "--live-tx"; says "nobody measures them"
+STUB_TEMPS="UNDECIDED" run 09-temps.sh 'yes\n'
+rc_fails
 
 CASE="receive: never --live-tx"
 mk_kit

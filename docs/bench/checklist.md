@@ -24,6 +24,7 @@ Stop at the first FAIL, run `07-collect.sh`, send the archive.
 | 2 | Back to stock and again (recommended once) | Switch to stock starts stock; fpvOS installs again | | |
 | 3 | `00`, `01` | "all there", "kit ready" | | |
 | 4 | `02-install` | "installed"; stock menu back and usable | warnings in the plan | |
+| 4a | `09-temps` | a result; `NOT MEASURED` is expected | the temperatures left, the result | |
 | 5 | `03-audit` | `AUDIT COMPLETE: ALL PASS (errors=0)`, all five `[audit n/5]` PASS | temperatures, IRR and LO of audit 5 | |
 | 6 | `04-receive` | `DRYRUN (RF OFF)`, `rhythm LOCKED`; no video; O4 radio "is back" | channel, strongest signal if it failed | |
 | 7 | `05-pair` | `air unit XXXXXXXX took us` | seconds from button to "took us" | |
