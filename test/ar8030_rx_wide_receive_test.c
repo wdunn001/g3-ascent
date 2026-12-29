@@ -183,8 +183,11 @@ static void test_receive_reach_and_coherence(void) {
     synthesize(20, 6, 28.0, 0.5, x, LEN, LEAD + SHIFT, sent);
     assert(ar8030_receive_wide(20, x, LEN, LEAD, 50, 0, &b) == -1);
     assert(ar8030_receive_wide(20, x, LEN, LEAD + SHIFT, 80, 0, &b) == 0);
-    /* Full 27 symbols are required; truncating the shifted burst must fail. */
-    assert(ar8030_receive_wide(20, x, LEAD + SHIFT + burst_need(20) - 1, LEAD + SHIFT, 80, 0, &b) == -1);
+    /* find_symbols(): o + 27*sym <= n for every o in [at-reach, at+reach]; tighten n at the early edge. */
+    {
+        const int at = LEAD + SHIFT, reach = 80, need = burst_need(20);
+        assert(ar8030_receive_wide(20, x, at - reach + need - 1, at, reach, 0, &b) == -1);
+    }
     synthesize(20, 6, 3.0, 0.0, x, LEN, LEAD, sent);
     assert(ar8030_receive_wide(20, x, LEN, LEAD, 200, 0, &b) == -1);
 }
