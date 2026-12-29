@@ -33,6 +33,36 @@
 #define POLL_MS 100
 #define STOP_MS 45000   /* for the child to put DJI's firmware back */
 
+#ifdef FPVOS_SESSION_FUZZ
+fpvos_session_fuzz_hit g_fpvos_session_fuzz_hit;
+
+void fpvos_session_fuzz_reset(void) { memset(&g_fpvos_session_fuzz_hit, 0, sizeof g_fpvos_session_fuzz_hit); }
+
+void fpvos_session_fuzz_plan_receiver(int pair, const ar8030_picture_mode *mode) {
+    if (pair) g_fpvos_session_fuzz_hit.child_bind++;
+    if (mode) g_fpvos_session_fuzz_hit.child_mode++;
+}
+
+int fpvos_session_fuzz_argv(int argc, char **argv) {
+    const int pair = argc > 2 && argv[2] && !strcmp(argv[2], "--pair");
+    if (pair) g_fpvos_session_fuzz_hit.cmd_pair++;
+    else g_fpvos_session_fuzz_hit.cmd_plain++;
+    return pair;
+}
+
+#define FUZZ_HIT(f) (g_fpvos_session_fuzz_hit.f++)
+#else
+#define FUZZ_HIT(f) ((void)0)
+#endif
+
+static int session_pair_arg(int argc, char **argv) {
+#ifdef FPVOS_SESSION_FUZZ
+    return fpvos_session_fuzz_argv(argc, argv);
+#else
+    return argc > 2 && !strcmp(argv[2], "--pair");
+#endif
+}
+
 static int64_t mono_ms(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -163,6 +193,8 @@ static const char *setting(const char *key, char *line, size_t cap) {
     FILE *f = fopen(path && *path ? path : TG_PATH_CONFIG "/" TG_FPVOS_SETTINGS_FILE, "re");
     while (f && !found && fgets(line, (int)cap, f)) found = !strncmp(line, key, n) && line[n] == '=';
     if (f) fclose(f);
+    if (found) FUZZ_HIT(setting_key);
+    else FUZZ_HIT(setting_miss);
     return found ? line + n + 1u : "";
 }
 
@@ -192,13 +224,19 @@ static const char *data_line(const char *name, char *line, size_t cap) {
 static int data_put(const char *name, const char *text) {
     char path[320], part[330];
     if (data_path(path, sizeof path, name) != 0) return -1;
-    if (!*text) return unlink(path) == 0 || errno == ENOENT ? 0 : -1;
+    if (!*text) {
+        FUZZ_HIT(data_unlink);
+        return unlink(path) == 0 || errno == ENOENT ? 0 : -1;
+    }
     snprintf(part, sizeof part, "%s.new", path);
     FILE *f = fopen(part, "we");
     if (!f) return -1;
     int ok = fputs(text, f) >= 0 && fflush(f) == 0 && fsync(fileno(f)) == 0;
     ok &= fclose(f) == 0;
-    if (ok && rename(part, path) == 0) return 0;
+    if (ok && rename(part, path) == 0) {
+        FUZZ_HIT(data_write);
+        return 0;
+    }
     (void)unlink(part);
     return -1;
 }
@@ -207,7 +245,11 @@ static int data_put(const char *name, const char *text) {
 int fpvos_setting_power(void) {
     char line[128];
     const int power = atoi(data_line(TG_FPVOS_POWER_FILE, line, sizeof line));
-    if (fpvos_air_level(power) >= 0) return power;
+    if (fpvos_air_level(power) >= 0) {
+        FUZZ_HIT(power_file);
+        return power;
+    }
+    FUZZ_HIT(power_setting);
     return fpvos_air_parse(setting(TG_FPVOS_AIR_POWER_KEY, line, sizeof line), TG_FPVOS_AIR_POWER_DEFAULT);
 }
 
@@ -222,6 +264,8 @@ int fpvos_setting_video(ar8030_picture_mode *m) {
     char line[128];
     const char *s = data_line(TG_FPVOS_VIDEO_FILE, line, sizeof line);
     const int row = fpvos_video_parse(s, strlen(s));
+    if (row >= 0) FUZZ_HIT(video_ok);
+    else FUZZ_HIT(video_def);
     *m = k_fpvos_video[row < 0 ? FPVOS_VIDEO_DEFAULT : row].ask;
     return row >= 0;
 }
@@ -251,7 +295,11 @@ int fpvos_setting_sync(void) {
 
 void fpvos_strips_try(int strips) {
     char text[16] = "", path[320];
-    if (strips) snprintf(text, sizeof text, "%d\n", strips);
+    if (strips) {
+        FUZZ_HIT(strips_on);
+        snprintf(text, sizeof text, "%d\n", strips);
+    } else
+        FUZZ_HIT(strips_off);
     if (data_put(TG_FPVOS_STRIPS_TRY_FILE, text) != 0) printf("session: %s: %s\n", TG_FPVOS_STRIPS_TRY_FILE, strerror(errno));
     const int dir = strips && data_path(path, sizeof path, "") == 0 ? open(path, O_RDONLY | O_CLOEXEC) : -1; /* its name has to be there too */
     if (dir < 0) return;
@@ -262,16 +310,29 @@ void fpvos_strips_try(int strips) {
 int fpvos_strips_tried(int strips) {
     char line[16];
     const int was = atoi(data_line(TG_FPVOS_STRIPS_TRY_FILE, line, sizeof line));
-    if (was && was != strips) fpvos_strips_try(0);
+    if (was && was != strips) {
+        FUZZ_HIT(strips_clear);
+        fpvos_strips_try(0);
+    }
+    if (was && was == strips) FUZZ_HIT(strips_matched);
     return was && was == strips;
 }
 
 void fpvos_setting_air_set(int32_t want[FPVOS_SETS]) {
     char line[128];
     for (int i = 0; i < FPVOS_SETS; i++) want[i] = fpvos_choice_parse(k_fpvos_set[i].choices, setting(k_fpvos_set[i].key, line, sizeof line), k_fpvos_set[i].usual);
-    if (want[FPVOS_SET_WB] != FPVOS_WB_KELVIN) return;
+    if (want[FPVOS_SET_WB] != FPVOS_WB_KELVIN) {
+        FUZZ_HIT(wb_not_kelvin);
+        return;
+    }
     const int k = atoi(setting(TG_FPVOS_WB_KELVIN_KEY, line, sizeof line));
-    want[FPVOS_SET_WB] = k >= TG_FPVOS_WB_KELVIN_MIN && k <= TG_FPVOS_WB_KELVIN_MAX ? k : TG_FPVOS_WB_KELVIN_DEFAULT;
+    if (k >= TG_FPVOS_WB_KELVIN_MIN && k <= TG_FPVOS_WB_KELVIN_MAX) {
+        FUZZ_HIT(wb_kelvin_ok);
+        want[FPVOS_SET_WB] = k;
+    } else {
+        FUZZ_HIT(wb_kelvin_bad);
+        want[FPVOS_SET_WB] = TG_FPVOS_WB_KELVIN_DEFAULT;
+    }
 }
 
 /* ---- the settings of one air unit (fpvos_unit.h) ---- */
@@ -341,15 +402,27 @@ int fpvos_unit_use(const uint8_t air[4], pid_t *writer) {
     fpvos_unit u;
     fpvos_unit_mark_read(&m, data_line(TG_FPVOS_UNIT_FILE, line, sizeof line));
     const int what = fpvos_unit_step(&m, air);
-    if (what == FPVOS_UNIT_SAME) return 0;
-    if (what == FPVOS_UNIT_TAKE) return fpvos_unit_done(air);
-    if (what == FPVOS_UNIT_SWAP && unit_put_away(m.air) != 0) return -1;
+    if (what == FPVOS_UNIT_SAME) {
+        FUZZ_HIT(unit_same);
+        return 0;
+    }
+    if (what == FPVOS_UNIT_TAKE) {
+        FUZZ_HIT(unit_take);
+        return fpvos_unit_done(air);
+    }
+    if (what == FPVOS_UNIT_SWAP) {
+        FUZZ_HIT(unit_swap);
+        if (unit_put_away(m.air) != 0) return -1;
+    }
+    if (what == FPVOS_UNIT_LOAD) FUZZ_HIT(unit_load);
     m.changing = 1;
     memcpy(m.next, air, 4u);
     if (unit_mark(&m) != 0) return -1;
     fpvos_unit_usual(&u);
     unit_file(air, name);
     FILE *f = data_path(path, sizeof path, name) == 0 ? fopen(path, "re") : NULL;
+    if (f) FUZZ_HIT(unit_has_file);
+    else FUZZ_HIT(unit_no_file);
     printf("session: the settings of air unit %s from now on%s\n", name + sizeof TG_FPVOS_UNIT_FILE, f ? "" : ", the defaults: it is new");
     while (f && fgets(line, sizeof line, f)) fpvos_unit_line(&u, line);
     if (f) fclose(f);
@@ -368,6 +441,9 @@ static int left(void) {
 
 /* mode: the video to have the air unit send, NULL: whatever comes */
 static pid_t child_start(const char *assets, int channel, int pair, const ar8030_picture_mode *mode) {
+#ifdef FPVOS_SESSION_FUZZ
+    fpvos_session_fuzz_plan_receiver(pair, mode);
+#endif
     char a[360], c[24], w[24], v[48];
     snprintf(a, sizeof a, "--assets=%s", assets);
     snprintf(c, sizeof c, "--channel=%d", channel);
@@ -443,7 +519,7 @@ static void channel_note(const char *path, int ch) {
 }
 
 int cmd_session(int argc, char **argv) {
-    int pair = argc > 2 && !strcmp(argv[2], "--pair");
+    int pair = session_pair_arg(argc, argv);
     const char *why = NULL, *assets = getenv("TG_DATA_DIR");
     if (!assets || !*assets) assets = TG_PATH_DATA "/fpvos";
     if (fpvos_radio_claim(&why) != 0) {

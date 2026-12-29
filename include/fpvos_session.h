@@ -143,4 +143,26 @@ int fpvos_unit_done(const uint8_t air[4]);
 
 int cmd_session(int argc, char **argv);
 
+#ifdef FPVOS_SESSION_FUZZ
+/* Branches exercised by test/session_fuzz.c (fixed seeds, ASan/UBSan). */
+typedef struct {
+    unsigned setting_key, setting_miss;
+    unsigned power_file, power_setting;
+    unsigned video_ok, video_def;
+    unsigned wb_kelvin_ok, wb_kelvin_bad, wb_not_kelvin;
+    unsigned strips_on, strips_off, strips_matched, strips_clear;
+    unsigned data_write, data_unlink;
+    unsigned unit_same, unit_take, unit_swap, unit_load;
+    unsigned unit_has_file, unit_no_file;
+    unsigned cmd_pair, cmd_plain;
+    unsigned child_bind, child_mode;
+} fpvos_session_fuzz_hit;
+
+extern fpvos_session_fuzz_hit g_fpvos_session_fuzz_hit;
+
+void fpvos_session_fuzz_reset(void);
+int fpvos_session_fuzz_argv(int argc, char **argv);
+void fpvos_session_fuzz_plan_receiver(int pair, const ar8030_picture_mode *mode);
+#endif
+
 #endif /* FPVOS_SESSION_H */
