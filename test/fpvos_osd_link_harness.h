@@ -2,7 +2,7 @@
  * fpvos_osd_link_harness.h — helpers for host tests of the UI socket (fpvos_osd_link.h).
  *
  * Datagram checks on the wire follow fpvos_osd_link.h (what fpvos_view sends).
- * Preload-side UI-event behavior is covered in preload tests, not in this harness.
+ * These tests cover the sender only; the receiver, preload/osd_feed.c, is not covered here.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -129,6 +129,14 @@ static inline void osd_drain(osd_link_fixture *f) {
     fpvos_osd_msg junk;
     while (osd_fixture_recv(f, &junk) > 0)
         ;
+}
+
+/* After a close with no screen before: the header does not say whether a BYE comes then, and the preload ignores one */
+static inline void osd_assert_only_bye(osd_link_fixture *f) {
+    fpvos_osd_msg m;
+    ssize_t n;
+    while ((n = osd_fixture_recv(f, &m)) >= 0)
+        osd_assert_short_datagram(n, &m, FPVOS_OSD_BYE);
 }
 
 static inline size_t osd_max_run_root_bytes(void) {

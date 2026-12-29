@@ -80,7 +80,38 @@ static void test_say_before_screen_when_listening(void) {
     osd_assert_short_datagram(n, &m, m.type);
     assert(m.type == FPVOS_OSD_SAY);
     fpvos_osd_link_close(&f.link);
-    assert(osd_fixture_recv(&f, &m) < 0);
+    osd_assert_only_bye(&f);
+    osd_fixture_cleanup(&f);
+}
+
+/* A preload that dies leaves its socket file behind; the next one unlinks it (osd_feed_start) */
+static void test_listener_dies_and_leaves_its_file(void) {
+    osd_link_fixture f;
+    osd_fixture_root(&f);
+    osd_fixture_listen(&f);
+    assert(fpvos_osd_link_open(&f.link, f.root) == 0);
+    ar8030_osd_screen s;
+    osd_make_screen(&s, 5);
+    fpvos_osd_link_screen(&f.link, &s);
+    assert(fpvos_osd_link_tick(&f.link, 1, 2) == 1);
+
+    close(f.in);
+    f.in = -1;
+    assert(access(f.path, F_OK) == 0);
+    assert(fpvos_osd_link_say(&f.link, 1, 2) == 0);
+    assert(fpvos_osd_link_armed(&f.link, 1) == 0);
+    assert(fpvos_osd_link_tick(&f.link, 1, 2) == 0);
+
+    assert(unlink(f.path) == 0);
+    osd_fixture_listen(&f);
+    assert(fpvos_osd_link_tick(&f.link, 1, 2) == 0); /* this one has had no screen */
+    osd_drain(&f);
+    fpvos_osd_link_screen(&f.link, &s);
+    fpvos_osd_msg m;
+    ssize_t n = osd_fixture_recv(&f, &m);
+    osd_assert_screen_datagram(n, &m);
+    assert(fpvos_osd_link_tick(&f.link, 1, 2) == 1);
+    fpvos_osd_link_close(&f.link);
     osd_fixture_cleanup(&f);
 }
 
@@ -110,7 +141,7 @@ static void test_listener_restart(void) {
     osd_fixture_cleanup(&f);
 }
 
-static void test_close_bye_only_after_screen(void) {
+static void test_close_says_bye_after_screen(void) {
     osd_link_fixture f;
     osd_fixture_root(&f);
     osd_fixture_listen(&f);
@@ -118,7 +149,7 @@ static void test_close_bye_only_after_screen(void) {
     assert(fpvos_osd_link_say(&f.link, 1, 1) == 1);
     osd_drain(&f);
     fpvos_osd_link_close(&f.link);
-    assert(osd_fixture_recv(&f, &(fpvos_osd_msg){0}) < 0);
+    osd_assert_only_bye(&f);
 
     assert(fpvos_osd_link_open(&f.link, f.root) == 0);
     ar8030_osd_screen s;
@@ -188,7 +219,8 @@ int main(void) {
     test_no_listener_is_silent();
     test_say_before_screen_when_listening();
     test_listener_restart();
-    test_close_bye_only_after_screen();
+    test_listener_dies_and_leaves_its_file();
+    test_close_says_bye_after_screen();
     test_send_buffer_pressure_keeps_session();
     test_failed_open_does_not_tick();
     printf("fpvos_osd_link_session_test: ok\n");
