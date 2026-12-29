@@ -153,3 +153,5 @@ bash test/lane-a-test-air.sh
 bash test/lane-a-fuzz-join.sh
 # Error paths of the services, with injected failures
 bash test/lane-a-leaks.sh
+# The video record framer, fuzzed under ASan and UBSan
+bash test/lane-a-fuzz-rec.sh
