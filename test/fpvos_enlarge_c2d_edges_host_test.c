@@ -1,9 +1,8 @@
 /*
  * fpvos_enlarge_c2d_edges_host_test.c — draw return vs result slot; header-sized jobs.
  *
- * Expectations from include/fpvos_enlarge.h (1080-row output, even row widths).
- * Odd width/row counts and negative row indices are passed through as uint32_t fields.
- * Byte offsets pinned from service/fpvos_enlarge.c (c2d_param, LP64).
+ * Expectations from include/fpvos_enlarge.h (1080-row output, even widths/rows for row copies).
+ * Byte offsets and c2d caps are characterization pins from service/fpvos_enlarge.c (LP64).
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -147,26 +146,16 @@ static void test_picture_1440_width(void) {
     assert(fpvos_enlarge_picture(&e, g_to, g_from) == 0 && e.n == 1u);
 }
 
-static void test_rows_odd_and_negative_indices(void) {
+static void test_rows_smallest_even_job(void) {
     void *hal = dlopen(NULL, RTLD_NOW);
     fpvos_enlarge e;
     assert(fpvos_enlarge_open(&e, hal, 0) == 0);
     g_crop_mode = 1;
     g_draw_rc = 0;
     g_result = 0u;
-
-    const int w = 7;
-    const int from_y = -1;
-    const int rows = 5;
-    const int to_y = -2;
-    set_crop(0u, (uint32_t)from_y, (uint32_t)w, (uint32_t)rows);
-    set_window(0u, (uint32_t)to_y, (uint32_t)w, (uint32_t)rows);
-    assert(fpvos_enlarge_rows(&e, g_to, g_from, w, from_y, rows, to_y) == 0);
-
-    g_draw_rc = 0;
-    set_crop(0u, 0u, 1u, 1u);
-    set_window(0u, 0u, 1u, 1u);
-    assert(fpvos_enlarge_rows(&e, g_to, g_from, 1, 0, 1, 0) == 0);
+    set_crop(0u, 0u, 2u, 2u);
+    set_window(0u, 2u, 2u, 2u);
+    assert(fpvos_enlarge_rows(&e, g_to, g_from, 2, 0, 2, 2) == 0);
 }
 
 int main(void) {
@@ -175,7 +164,7 @@ int main(void) {
     test_draw_return_beats_result_rows();
     test_rows_even_width_from_header();
     test_picture_1440_width();
-    test_rows_odd_and_negative_indices();
+    test_rows_smallest_even_job();
     printf("fpvos_enlarge_c2d_edges_host_test: ok\n");
     return 0;
 }

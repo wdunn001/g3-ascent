@@ -1,8 +1,9 @@
 /*
  * fpvos_enlarge_width_host_test.c — fpvos_enlarge_width(): sizes, aspects, and bad input.
  *
- * Accepted (w,h) pairs and output widths are the four sizes named in include/fpvos_enlarge.h;
- * the exhaustive scan expects 0 for every other pair (no cross-multiplication oracle).
+ * Accepted (w,h) pairs are derived from include/fpvos_enlarge.h:
+ * heights are only 720 or 864, and accepted aspects are 16:9 or 4:3.
+ * The exhaustive scan expects 0 for every other pair (no cross-multiplication oracle).
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -31,7 +32,7 @@ static void arm_time_limit(void) {
     alarm(TEST_ALARM_SEC);
 }
 
-/* Literal golden pairs from the header comment (1280×720, 1536×864, 960×720, 1152×864). */
+/* Golden pairs derived from {720, 864} and {16:9, 4:3}. */
 static int expect_golden_table(int w, int h) {
     static const struct { int w, h, out_w; } accepted[] = {
         { 1280, 720, 1920 },

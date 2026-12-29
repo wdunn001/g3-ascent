@@ -1,5 +1,5 @@
 /*
- * fpvos_enlarge_open_missing_hal_test.c — fpvos_enlarge_open when dlsym cannot find the HAL.
+ * fpvos_enlarge_open_missing_hal_test.c — fpvos_enlarge_open when dlsym cannot find duss_hal_2d_draw.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */

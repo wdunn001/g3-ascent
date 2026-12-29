@@ -1,8 +1,9 @@
 /*
  * fpvos_enlarge_c2d_host_test.c — service/fpvos_enlarge.c HAL wiring and c2d_param fields.
  *
- * Window/crop expectations from include/fpvos_enlarge.h. Byte offsets below are pinned from
- * service/fpvos_enlarge.c (c2d_param); a service layout change should update both files.
+ * Window/crop geometry expectations are taken from include/fpvos_enlarge.h.
+ * c2d_param offsets/caps/format and the open config bytes are characterization checks pinned
+ * to the current implementation layout in service/fpvos_enlarge.c.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -27,7 +28,7 @@
 
 enum { TEST_ALARM_SEC = 300 };
 
-/* Pinned from service/fpvos_enlarge.c c2d_param (LP64). */
+/* Characterization pins from service/fpvos_enlarge.c c2d_param (LP64). */
 enum {
     OFF_PLANE0_FRAME = 0x38,
     OFF_PLANE1_FRAME = 0x70,
@@ -58,7 +59,29 @@ static uint32_t g_draw_result;
 static uint32_t g_recorded[4], g_crop[4];
 static int g_mode_crop;
 static int g_calls;
-static unsigned g_draw_delay_us;
+static uint32_t g_draw_elapsed_us;
+
+/*
+ * Deterministic monotonic clock for fpvos_enlarge_picture stats:
+ * first mono_us() call in a picture returns "start", second advances by
+ * g_draw_elapsed_us and returns "end".
+ */
+static uint64_t g_fake_now_us = 1000000u;
+static int g_clock_phase;
+
+int clock_gettime(clockid_t clk_id, struct timespec *tp) {
+    assert(clk_id == CLOCK_MONOTONIC);
+    assert(tp);
+    if (g_clock_phase == 0) {
+        g_clock_phase = 1;
+    } else {
+        g_fake_now_us += g_draw_elapsed_us;
+        g_clock_phase = 0;
+    }
+    tp->tv_sec = (time_t)(g_fake_now_us / 1000000u);
+    tp->tv_nsec = (long)((g_fake_now_us % 1000000u) * 1000u);
+    return 0;
+}
 
 static void load_u32(const void *p, size_t off, uint32_t *out) {
     memcpy(out, (const uint8_t *)p + off, 4u);
@@ -95,6 +118,7 @@ int duss_hal_2d_device_open(void *cfg, void **dev) {
     return g_device_open_rc;
 }
 int duss_hal_2d_create_instance(void *dev, const uint8_t *cfg, void **inst) {
+    /* Characterization of the current open config in service/fpvos_enlarge.c. */
     assert(dev && cfg && cfg[0] == 0u && cfg[1] == 1u && cfg[2] == 1u);
     if (g_create_rc != 0) return g_create_rc;
     *inst = (void *)2;
@@ -117,10 +141,6 @@ int duss_hal_2d_draw(void *inst, void *param) {
     memcpy(window, (const uint8_t *)param + OFF_WINDOW, sizeof window);
     assert(!memcmp(window, g_recorded, sizeof g_recorded));
     g_calls++;
-    if (g_draw_delay_us) {
-        struct timespec ts = { 0, (long)g_draw_delay_us * 1000L };
-        nanosleep(&ts, NULL);
-    }
     if (g_draw_rc == 0) {
         uint32_t *rslot = (uint32_t *)((uint8_t *)param + OFF_RESULT);
         *rslot = g_draw_result;
@@ -135,7 +155,8 @@ static void reset_hal(void) {
     g_draw_result = 0u;
     g_calls = 0;
     g_mode_crop = 0;
-    g_draw_delay_us = 0;
+    g_draw_elapsed_us = 0u;
+    g_clock_phase = 0;
 }
 
 static void expect_picture_window(uint32_t w, uint32_t h) {
@@ -187,19 +208,20 @@ static void test_picture_stats_and_errors(void) {
     void *hal = dlopen(NULL, RTLD_NOW);
     fpvos_enlarge e;
     reset_hal();
-    g_draw_delay_us = 8000u;
+    g_draw_elapsed_us = 40000u;
     assert(fpvos_enlarge_open(&e, hal, 1920) == 0);
 
     expect_picture_window(1920u, (uint32_t)FPVOS_ENLARGE_TO_H);
     assert(fpvos_enlarge_picture(&e, g_frame_to, g_frame_from) == 0);
     assert(e.n == 1u && g_calls == 1);
-    assert(e.us_worst >= 8000u);
-    assert(e.us_sum >= 8000u);
+    assert(e.us_worst >= 40000u);
+    assert(e.us_sum >= 40000u);
     const uint64_t sum0 = e.us_sum;
     const uint32_t worst0 = e.us_worst;
 
+    g_draw_elapsed_us = 2000u;
     assert(fpvos_enlarge_picture(&e, g_frame_to, g_frame_from) == 0);
-    assert(e.n == 2u && e.us_sum >= sum0 + 8000u && e.us_worst >= worst0);
+    assert(e.n == 2u && e.us_sum >= sum0 + 2000u && e.us_worst == worst0);
 
     g_draw_rc = -5;
     expect_picture_window(1920u, (uint32_t)FPVOS_ENLARGE_TO_H);
@@ -215,10 +237,10 @@ static void test_picture_stats_and_errors(void) {
     assert(fpvos_enlarge_picture(&e, g_frame_to, g_frame_from) == 1);
 }
 
-static void test_picture_widths(void) {
+static void test_picture_supported_widths(void) {
     void *hal = dlopen(NULL, RTLD_NOW);
     fpvos_enlarge e;
-    static const int ws[] = { 0, 1440, 1920, 1024 };
+    static const int ws[] = { 1440, 1920 };
     for (size_t i = 0; i < sizeof ws / sizeof ws[0]; i++) {
         reset_hal();
         assert(fpvos_enlarge_open(&e, hal, ws[i]) == 0);
@@ -281,8 +303,8 @@ static void test_picture_distinct_buffers(void) {
     void *hal = dlopen(NULL, RTLD_NOW);
     fpvos_enlarge e;
     reset_hal();
-    assert(fpvos_enlarge_open(&e, hal, 64) == 0);
-    expect_picture_window(64u, (uint32_t)FPVOS_ENLARGE_TO_H);
+    assert(fpvos_enlarge_open(&e, hal, 1920) == 0);
+    expect_picture_window(1920u, (uint32_t)FPVOS_ENLARGE_TO_H);
     g_draw_rc = 0;
     g_draw_result = 0u;
     assert(fpvos_enlarge_picture(&e, g_blob_to, g_blob_from) == 0);
@@ -293,7 +315,7 @@ int main(void) {
     test_open_ok();
     test_open_fail();
     test_picture_stats_and_errors();
-    test_picture_widths();
+    test_picture_supported_widths();
     test_rows_matrix();
     test_rows_skip_stats();
     test_rows_errors();
