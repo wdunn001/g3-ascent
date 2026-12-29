@@ -202,6 +202,24 @@ static void test_encode_short(void) {
     }
 }
 
+/* ar8030_phy.h calls the input bits and does not say what other bytes do. Here the lowest bit counts, as in ar8030_ldpc_encode_word():
+ * before, parity bits came out as 2 and 3. */
+static void test_encode_short_malformed(void) {
+    uint8_t raw[AR8030_LDPC_K], bits[AR8030_LDPC_K], got[AR8030_LDPC_K], want[AR8030_LDPC_K];
+    for (int i = 0; i < AR8030_LDPC_K; i++) {
+        raw[i] = (uint8_t)(lcg() >> 24);
+        bits[i] = raw[i] & 1u;
+    }
+    static const struct { int n, z; } shapes[] = { { AR8030_LDPC_K, 96 }, { 300, 96 }, { 72, 24 } };
+    for (size_t s = 0; s < sizeof shapes / sizeof shapes[0]; s++) {
+        const size_t size = (size_t)(AR8030_LDPC_ROWS * shapes[s].z);
+        ar8030_ldpc_encode_short(raw, shapes[s].n, shapes[s].z, got);
+        ar8030_ldpc_encode_short(bits, shapes[s].n, shapes[s].z, want);
+        assert(!memcmp(got, want, size));
+        for (size_t i = 0; i < size; i++) assert(got[i] <= 1u);
+    }
+}
+
 static void test_decode_clean_early_exit(ar8030_ldpc_rate rate) {
     const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(rate);
     const int checks = ar8030_ldpc_checks(rate);
@@ -391,6 +409,7 @@ int main(void) {
     test_encode_word_vs_ref();
     test_ref_encode_all_rates();
     test_encode_short();
+    test_encode_short_malformed();
     test_decode_clean_early_exit(AR8030_LDPC_R12);
     test_decode_clean_early_exit(AR8030_LDPC_R34);
     test_decode_clean_early_exit(AR8030_LDPC_R23);
