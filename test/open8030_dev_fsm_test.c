@@ -248,7 +248,9 @@ static void test_tick_link_timeout(void) {
     assert(fsm.state == OPEN8030_DEV_PAIRING);
 }
 
-/* Only our own AP's control keeps the link up; one that admits us becomes ours at once. */
+/* Another AP's full control does not keep the link up, unless its list admits us: then it is ours at once. The compact
+ * message carries no address, so any one keeps the link up. Another AP's full control still sets the channel and the list
+ * kept; this test does not look at those. */
 static void test_link_refresh_by_peer(void) {
     open8030_dev_fsm fsm;
     uint8_t ob[200];
