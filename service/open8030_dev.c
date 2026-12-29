@@ -20,10 +20,19 @@ static inline uint32_t rd_le32(const uint8_t *p) {
 }
 
 static int parse_hex4(const char *s, uint8_t out[4]) {
-    if (!s || strlen(s) < 8u) return -1;
-    char *end = NULL;
-    unsigned long v = strtoul(s, &end, 16);
-    if (!end || end == s) return -1;
+    if (!s) return -1;
+    char hex[9];
+    int n = 0;
+    for (; s[n] && s[n] != '\n' && s[n] != '\r' && n < 8; n++) {
+        char c = s[n];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+            return -1;
+        }
+        hex[n] = c;
+    }
+    if (n != 8) return -1;
+    hex[8] = '\0';
+    unsigned long v = strtoul(hex, NULL, 16);
     out[0] = (uint8_t)((v >> 24) & 0xffu);
     out[1] = (uint8_t)((v >> 16) & 0xffu);
     out[2] = (uint8_t)((v >> 8) & 0xffu);
@@ -274,6 +283,8 @@ int open8030_dev_build_next_ul(open8030_dev_fsm *fsm,
         have_cmd = 1;
     }
 
+    if ((!mac_out || mac_cap == 0u) && !syms_out) return -2;
+
     uint8_t seq = fsm->tx_seq;
     int wire_len = 0;
     if (mac_out && mac_cap > 0u) {
@@ -321,12 +332,16 @@ int open8030_dev_load_pair(open8030_dev_fsm *fsm, const char *path) {
     if (!f) return -2;
     char line[128];
     int have_p = 0;
+    int peer_ok = 0;
+    int saw_peer = 0;
+    int local_ok = 1;
     uint8_t pid[4] = { 0 };
     while (fgets(line, sizeof line, f)) {
         if (!strncmp(line, "local_id=", 9)) {
-            (void)parse_hex4(line + 9, fsm->local_id);
+            local_ok = (parse_hex4(line + 9, fsm->local_id) == 0);
         } else if (!strncmp(line, "peer_id=", 8)) {
-            (void)parse_hex4(line + 8, pid);
+            saw_peer = 1;
+            peer_ok = (parse_hex4(line + 8, pid) == 0);
         } else if (!strncmp(line, "have_peer=", 10)) {
             have_p = atoi(line + 10) != 0;
         } else if (!strncmp(line, "channel=", 8)) {
@@ -335,6 +350,7 @@ int open8030_dev_load_pair(open8030_dev_fsm *fsm, const char *path) {
         }
     }
     fclose(f);
+    if (!local_ok || (saw_peer && !peer_ok) || (have_p && !peer_ok)) return -3;
     if (have_p) open8030_dev_set_peer(fsm, pid);
     return 0;
 }

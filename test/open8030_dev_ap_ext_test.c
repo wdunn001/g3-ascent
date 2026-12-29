@@ -23,7 +23,7 @@ static void test_parse_ap_ext_bitmap_reserved(void) {
     uint8_t buf[16];
     open8030_ap_ext ext;
     o8030_wr_le32(buf, 0x00000040u); /* bit above lower 6 -> reject */
-    assert(open8030_parse_ap_ext(buf, sizeof buf, 0x1234u, &ext) == -2);
+    assert(open8030_parse_ap_ext(buf, sizeof buf, 0x1234u, &ext) == -2); /* pinned parser code */
     o8030_wr_le32(buf, 0xffffffc0u);
     assert(open8030_parse_ap_ext(buf, sizeof buf, 0u, &ext) == -2);
 }
@@ -56,11 +56,15 @@ static void test_parse_ap_ext_tlv1_tlv2(void) {
     open8030_ap_ext ext;
     static const uint8_t a[] = { 0xde, 0xad };
     static const uint8_t b[] = { 0xbe, 0xef, 0x00 };
-    size_t n = o8030_ap_ext_bytes(0x03u, a, sizeof a, b, sizeof b, NULL, 0u, NULL, 0u, buf, sizeof buf);
-    assert(n == 4u + 1u + 2u + 1u + 3u);
+    static const uint8_t peer[4] = { 0xca, 0xfe, 0xba, 0xbe };
+    size_t n = o8030_ap_ext_bytes(0x07u, a, sizeof a, b, sizeof b, (const uint8_t(*)[4])&peer, 1u, NULL, 0u,
+                                  buf, sizeof buf);
+    assert(n == 4u + 1u + 2u + 1u + 3u + 1u + 4u);
     assert(open8030_parse_ap_ext(buf, n, 9u, &ext) == 0);
     assert(ext.slot0 == 9u);
-    assert(ext.ext_bitmap == 0x03u);
+    assert(ext.ext_bitmap == 0x07u);
+    assert(ext.allowed_count == 1u);
+    assert(memcmp(ext.allowed_peers[0], peer, 4u) == 0);
 }
 
 static void test_parse_ap_ext_peers_and_cap(void) {

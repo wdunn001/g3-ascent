@@ -44,11 +44,16 @@ static void test_queue_air_cmd(void) {
     fsm.cmd_head = fsm.cmd_tail;
     assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_POWER, big, sizeof big) == -3);
 
-    fsm.cmd_head = fsm.cmd_tail;
-    for (int r = 0; r < 60; r++) {
+    fsm.cmd_head = 253u;
+    fsm.cmd_tail = 253u;
+    fsm.tx_seq   = 250u;
+    fsm.cmd_seq  = 249u;
+    for (int r = 0; r < 12; r++) {
         assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_KEYFRAME, NULL, 0u) == 0);
         uint8_t mac[144];
+        uint8_t seq_before = fsm.tx_seq;
         assert(open8030_dev_build_next_ul(&fsm, mac, sizeof mac, NULL) > 0);
+        assert(fsm.tx_seq == (uint8_t)(seq_before + 1u));
     }
     assert(fsm.cmd_head == fsm.cmd_tail);
 }
@@ -63,13 +68,30 @@ static void test_build_next_ul_encode_failure_keeps_cmd(void) {
     assert(open8030_dev_build_next_ul(&fsm, mac, 4u, NULL) == -2);
     assert(fsm.cmd_head - fsm.cmd_tail == 1u);
     assert(fsm.tx_seq == tx_before);
-    assert(fsm.tx_reports == 1u); /* prior connect_fsm drain */
+    assert(fsm.tx_reports == 1u); /* prior connect_fsm drain; failed encode must not bump tx_reports */
+    uint64_t rep_before = fsm.tx_reports;
+    assert(open8030_dev_build_next_ul(&fsm, mac, 4u, NULL) == -2);
+    assert(fsm.tx_reports == rep_before);
     assert(open8030_dev_build_next_ul(&fsm, mac, sizeof mac, NULL) > 0);
     assert(fsm.cmd_head == fsm.cmd_tail);
     open8030_mac_packet pkt;
     assert(open8030_mac_parse(mac, sizeof mac, &pkt) == 0);
     assert(pkt.payload_count == 1u);
     assert(pkt.payloads[0].data[6] == AR8030_CMD_KEYFRAME);
+}
+
+static void test_build_next_ul_syms_encode_failure_keeps_cmd(void) {
+    open8030_dev_fsm fsm;
+    static ar8030_cf syms[AR8030_UL_DATA_SYMBOLS * AR8030_UL_TONES];
+    connect_fsm(&fsm);
+    fsm.cmd_head = fsm.cmd_tail;
+    assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_KEYFRAME, NULL, 0u) == 0);
+    uint8_t idx = fsm.cmd_tail % OPEN8030_DEV_CMD_Q_LEN;
+    fsm.cmd_q[idx].len = 200u; /* exceeds open8030_encode_dev_packet payload limit */
+    uint8_t tx_before = fsm.tx_seq;
+    assert(open8030_dev_build_next_ul(&fsm, NULL, 0u, syms) == -3);
+    assert(fsm.cmd_head - fsm.cmd_tail == 1u);
+    assert(fsm.tx_seq == tx_before);
 }
 
 static void test_build_next_ul_reports(void) {
@@ -79,11 +101,12 @@ static void test_build_next_ul_reports(void) {
 
     open8030_dev_init(&fsm, k_local, 2u, 1);
     assert(open8030_dev_build_next_ul(NULL, mac, sizeof mac, NULL) == -1);
-    assert(open8030_dev_build_next_ul(&fsm, NULL, 0u, NULL) == 0);
-    assert(fsm.tx_reports == 1u);
+    assert(open8030_dev_build_next_ul(&fsm, NULL, 0u, NULL) == -2);
+    assert(fsm.tx_reports == 0u);
+    assert(fsm.tx_seq == 0u);
 
     open8030_dev_init(&fsm, k_local, 2u, 1);
-    assert(open8030_dev_build_next_ul(&fsm, mac, 0u, NULL) == 0);
+    assert(open8030_dev_build_next_ul(&fsm, mac, 0u, NULL) == -2);
     assert(open8030_dev_build_next_ul(&fsm, mac, sizeof mac, NULL) > 0);
     assert(open8030_mac_parse(mac, sizeof mac, &pkt) == 0);
     assert((pkt.outband[4] & 0x40u) != 0u);
@@ -131,12 +154,14 @@ static void test_save_load_pair(void) {
 
     assert(open8030_dev_save_pair(NULL, path) == -1);
     assert(open8030_dev_save_pair(&fsm, "") == -1);
+    assert(open8030_dev_save_pair(&fsm, "/proc/version") == -2);
     assert(open8030_dev_save_pair(&fsm, path) == 0);
 
     open8030_dev_fsm loaded;
     const uint8_t z[4] = { 0 };
     open8030_dev_init(&loaded, z, 0u, 1);
     assert(open8030_dev_load_pair(NULL, path) == -1);
+    assert(open8030_dev_load_pair(&loaded, "") == -1);
     assert(open8030_dev_load_pair(&loaded, "/nonexistent/fpvos_pair.conf") == -2);
     assert(open8030_dev_load_pair(&loaded, path) == 0);
     assert(memcmp(loaded.local_id, k_local, 4u) == 0);
@@ -156,11 +181,40 @@ static void test_save_load_pair(void) {
     assert(loaded.channel == 0u);
     assert(loaded.have_peer == 0);
     assert(loaded.state == OPEN8030_DEV_SCANNING);
+
+    static const char *bad = "/tmp/fpvos_open8030_dev_io_pair_bad.conf";
+    f = fopen(bad, "w");
+    assert(f);
+    fprintf(f, "local_id=01020304\n");
+    fprintf(f, "have_peer=1\n");
+    fprintf(f, "channel=3\n");
+    fclose(f);
+    open8030_dev_init(&loaded, z, 0u, 0);
+    assert(open8030_dev_load_pair(&loaded, bad) == -3);
+
+    f = fopen(bad, "w");
+    assert(f);
+    fprintf(f, "local_id=12zzzzzz\n");
+    fprintf(f, "have_peer=0\n");
+    fprintf(f, "peer_id=aabbccdd\n");
+    fprintf(f, "channel=3\n");
+    fclose(f);
+    assert(open8030_dev_load_pair(&loaded, bad) == -3);
+
+    f = fopen(bad, "w");
+    assert(f);
+    fprintf(f, "local_id=01020304\n");
+    fprintf(f, "have_peer=0\n");
+    fprintf(f, "peer_id=1234567\n");
+    fprintf(f, "channel=3\n");
+    fclose(f);
+    assert(open8030_dev_load_pair(&loaded, bad) == -3);
 }
 
 int main(void) {
     test_queue_air_cmd();
     test_build_next_ul_encode_failure_keeps_cmd();
+    test_build_next_ul_syms_encode_failure_keeps_cmd();
     test_build_next_ul_reports();
     test_video_damage();
     test_save_load_pair();
