@@ -1,11 +1,16 @@
 /*
+ * IEEE 802.16e QC-LDPC reference for host tests (WiMAX tables + syndrome-based parity).
+ *
+ * Parity fill uses only H·c = 0 (ref_syndrome) and column back-substitution — not the
+ * dual-diagonal forward encoder in service/ar8030_ldpc.c.
+ *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include "ar8030_ldpc_ref.h"
 
 #include <string.h>
 
-/* IEEE 802.16e base matrices (WiMAX), rate 1/2 (12x24), 3/4-B (6x24), 2/3-A (8x24); -1 = absent block. */
+/* IEEE 802.16e base matrices: rate 1/2 (12×24), 3/4-B (6×24), 2/3-A (8×24); -1 = absent. */
 static const int8_t k_ieee_r12[12][AR8030_LDPC_COLS] = {
     {-1, 94, 73, -1, -1, -1, -1, -1, 55, 83, -1, -1,  7,  0, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1},
     {-1, 27, -1, -1, -1, 22, 79,  9, -1, -1, -1, 12, -1,  0,  0, -1, -1, -1, -1, -1, -1, -1, -1, -1},
@@ -51,19 +56,17 @@ const ar8030_ldpc_ref_mat *ar8030_ldpc_ref_code(ar8030_ldpc_rate rate) {
 
 void ar8030_ldpc_ref_syndrome(const ar8030_ldpc_ref_mat *code, const uint8_t bits[AR8030_LDPC_N],
                               uint8_t out[AR8030_LDPC_CHECKS]) {
-    uint8_t twice[AR8030_LDPC_COLS][2 * AR8030_LDPC_Z];
-    for (int c = 0; c < AR8030_LDPC_COLS; c++) {
-        memcpy(twice[c], bits + c * AR8030_LDPC_Z, (size_t)AR8030_LDPC_Z);
-        memcpy(twice[c] + AR8030_LDPC_Z, bits + c * AR8030_LDPC_Z, (size_t)AR8030_LDPC_Z);
-    }
     for (int r = 0; r < code->rows; r++) {
         uint8_t sum[AR8030_LDPC_Z];
         memset(sum, 0, sizeof sum);
         for (int c = 0; c < AR8030_LDPC_COLS; c++) {
             const int8_t sh = code->base[r][c];
             if (sh < 0) continue;
-            const uint8_t *turned = twice[c] + sh;
-            for (int i = 0; i < AR8030_LDPC_Z; i++) sum[i] ^= turned[i] & 1u;
+            const uint8_t *col = bits + c * AR8030_LDPC_Z;
+            for (int i = 0; i < AR8030_LDPC_Z; i++) {
+                const int at = (i + sh) % AR8030_LDPC_Z;
+                sum[i] ^= col[at] & 1u;
+            }
         }
         memcpy(out + r * AR8030_LDPC_Z, sum, (size_t)AR8030_LDPC_Z);
     }
@@ -86,44 +89,6 @@ int ar8030_ldpc_ref_syndrome_fails(const ar8030_ldpc_ref_mat *code, const uint8_
     return failing;
 }
 
-static void xor_rot_z96(uint8_t *dst, const uint8_t *src, int shift) {
-    const int rem = AR8030_LDPC_Z - shift;
-    for (int i = 0; i < rem; i++) dst[i] ^= src[i + shift] & 1u;
-    for (int i = rem; i < AR8030_LDPC_Z; i++) dst[i] ^= src[i - rem] & 1u;
-}
-
-void ar8030_ldpc_ref_encode_r12(const uint8_t info[AR8030_LDPC_K], uint8_t codeword[AR8030_LDPC_N]) {
-    uint8_t s[AR8030_LDPC_ROWS][AR8030_LDPC_Z];
-    memset(s, 0, sizeof s);
-
-    for (int i = 0; i < AR8030_LDPC_K; i++) codeword[i] = info[i] & 1u;
-
-    for (int r = 0; r < AR8030_LDPC_ROWS; r++) {
-        for (int c = 0; c < 12; c++) {
-            const int8_t sh = k_ieee_r12[r][c];
-            if (sh >= 0) xor_rot_z96(s[r], codeword + c * AR8030_LDPC_Z, sh);
-        }
-    }
-
-    uint8_t *p = codeword + AR8030_LDPC_K;
-    memset(p, 0, AR8030_LDPC_K);
-    for (int r = 0; r < AR8030_LDPC_ROWS; r++) {
-        for (int i = 0; i < AR8030_LDPC_Z; i++) p[i] ^= s[r][i];
-    }
-
-    memcpy(p + 1 * AR8030_LDPC_Z, s[0], (size_t)AR8030_LDPC_Z);
-    xor_rot_z96(p + 1 * AR8030_LDPC_Z, p, 7);
-
-    for (int r = 1; r < AR8030_LDPC_ROWS - 1; r++) {
-        uint8_t *prev = p + r * AR8030_LDPC_Z;
-        uint8_t *cur = p + (r + 1) * AR8030_LDPC_Z;
-        for (int i = 0; i < AR8030_LDPC_Z; i++) cur[i] = (uint8_t)(s[r][i] ^ prev[i]);
-        if (r == 5) {
-            for (int i = 0; i < AR8030_LDPC_Z; i++) cur[i] ^= p[i];
-        }
-    }
-}
-
 void ar8030_ldpc_ref_encode(const ar8030_ldpc_ref_mat *code, uint8_t word[AR8030_LDPC_N]) {
     const int checks = code->rows * AR8030_LDPC_Z;
     const int k = AR8030_LDPC_N - checks;
@@ -143,7 +108,6 @@ void ar8030_ldpc_ref_encode(const ar8030_ldpc_ref_mat *code, uint8_t word[AR8030
         for (int r = 0; r < code->rows; r++) odd ^= unit[r * AR8030_LDPC_Z + i] & 1u;
         if (odd) left = i;
     }
-    /* Syndrome-based parity fill (same as burst/rx_wide syndrome_at encoders at every rate). */
     for (int i = 0; i < AR8030_LDPC_Z; i++) {
         for (int r = 0; r < code->rows; r++) {
             word[k + (size_t)((i - left + AR8030_LDPC_Z) % AR8030_LDPC_Z)] ^= sum[r * AR8030_LDPC_Z + i] & 1u;
@@ -160,35 +124,30 @@ void ar8030_ldpc_ref_encode(const ar8030_ldpc_ref_mat *code, uint8_t word[AR8030
 }
 
 void ar8030_ldpc_ref_encode_short(const uint8_t *info, int n, int z, uint8_t *parity) {
-    uint8_t sum[AR8030_LDPC_ROWS][AR8030_LDPC_Z] = { { 0 } };
+    const ar8030_ldpc_ref_mat *code = &k_codes[AR8030_LDPC_R12];
+    uint8_t sum[AR8030_LDPC_ROWS][AR8030_LDPC_Z];
+    memset(sum, 0, sizeof sum);
     memset(parity, 0, (size_t)(AR8030_LDPC_ROWS * z));
 
-    for (int r = 0; r < AR8030_LDPC_ROWS; r++) {
+    for (int r = 0; r < code->rows; r++) {
         for (int c = 0; c * z < n; c++) {
-            const int8_t sh = k_ieee_r12[r][c];
+            const int8_t sh = code->base[r][c];
             if (sh < 0) continue;
-            const int rot = (sh * z) / AR8030_LDPC_Z;
+            const int cols = c * z;
+            const int step = (sh * z) / AR8030_LDPC_Z;
             for (int i = 0; i < z; i++) {
-                const int at = c * z + (i + rot) % z;
-                if (at < n) sum[r][i] ^= info[at] & 1u;
+                const int at = cols + (i + step) % z;
+                if (at < n) sum[r][i] ^= info[at];
             }
         }
         for (int i = 0; i < z; i++) parity[i] ^= sum[r][i];
     }
     for (int r = 0; r + 1 < AR8030_LDPC_ROWS; r++) {
         uint8_t *next = parity + (r + 1) * z;
+        const uint8_t *p0 = parity;
         for (int i = 0; i < z; i++) {
-            const uint8_t p0rot = parity[(i + (7 * z) / AR8030_LDPC_Z) % z];
-            const uint8_t p0 = (r != 0) ? parity[r * z + i] : p0rot;
-            next[i] = (uint8_t)(sum[r][i] ^ p0 ^ (r == 5 ? parity[i] : 0u));
-        }
-    }
-}
-
-void ar8030_ldpc_ref_turns(const ar8030_ldpc_ref_mat *code, int turn[AR8030_LDPC_COLS]) {
-    for (int r = 0; r < code->rows; r++) {
-        for (int c = 0; c < AR8030_LDPC_COLS; c++) {
-            if (code->base[r][c] >= 0) turn[c] = code->base[r][c];
+            const uint8_t prev = r ? parity[r * z + i] : p0[(i + (7 * z) / AR8030_LDPC_Z) % z];
+            next[i] = (uint8_t)(sum[r][i] ^ prev ^ (r == 5 ? parity[i] : 0u));
         }
     }
 }

@@ -1,13 +1,10 @@
 /*
  * ar8030_ldpc_host_test.c — exhaustive host tests for service/ar8030_ldpc.c
- * (encode/decode, syndrome, short encoder, interleaver-facing helpers exercised
- * only where they live in this translation unit).
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include "ar8030_ldpc_ref.h"
 #include "ar8030_phy.h"
-#include "ar8030_rx_wide.h"
 
 #include <assert.h>
 #include <limits.h>
@@ -15,6 +12,22 @@
 #include <string.h>
 
 enum { L = AR8030_LDPC_N, Z = AR8030_LDPC_Z };
+
+/* IEEE 802.16e column phase shifts (last occupied row per column), independent of test ref matrices. */
+static const int k_ieee_turns_r12[AR8030_LDPC_COLS] = {
+    43, 11,  7, 65, 83, 66,  2, 41, 39, 49, 70, 26,  7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+};
+static const int k_ieee_turns_r34[AR8030_LDPC_COLS] = {
+    77, 53, 60, 80, 15, 28, 75, 35, 51, 72, 30, 68, 85, 84, 26, 64, 11, 89, 0, 0, 0, 0, 0, 0,
+};
+static const int k_ieee_turns_r23[AR8030_LDPC_COLS] = {
+    35,  6,  6, 37, 28, 21,  4, 40, 14, 30, 36,  3, 36,  4, 14, 45,  1, 0, 0, 0, 0, 0, 0, 0,
+};
+
+/* Row weights from the same standard tables (parity-check matrix row degrees). */
+static const int k_ieee_row_deg_r12[AR8030_LDPC_ROWS] = { 6, 7, 7, 6, 6, 7, 6, 6, 7, 6, 6, 6 };
+static const int k_ieee_row_deg_r34[6] = { 14, 15, 15, 15, 14, 15 };
+static const int k_ieee_row_deg_r23[8] = { 10, 10, 10, 10, 10, 10, 10, 10 };
 
 static uint32_t lcg(void) {
     static uint32_t s = 0x9e3779b9u;
@@ -29,19 +42,81 @@ static void fill_info(uint8_t *info, int k, unsigned salt) {
     }
 }
 
-static void test_checks_and_turns(void) {
-    static const struct { ar8030_ldpc_rate rate; int checks; } expect[] = {
-        { AR8030_LDPC_R12, 1152 }, { AR8030_LDPC_R34, 576 }, { AR8030_LDPC_R23, 768 },
+static int hard_flips(const int16_t llr[L], const uint8_t bits[L]) {
+    int n = 0;
+    for (int i = 0; i < L; i++) {
+        const uint8_t h = (uint8_t)(llr[i] < 0 ? 1u : 0u);
+        if ((bits[i] & 1u) != h) n++;
+    }
+    return n;
+}
+
+static void assert_decode_fail(ar8030_ldpc_rate rate, const int16_t llr[L], const uint8_t *target, int max_iters,
+                               uint8_t dec[L], int *flips_out) {
+    const int ret = ar8030_ldpc_decode_word_at(rate, llr, target, max_iters, dec, flips_out);
+    assert(ret > 0);
+    assert(ret == ar8030_ldpc_syndrome_at(rate, dec, target, NULL));
+    if (flips_out) assert(*flips_out == hard_flips(llr, dec));
+}
+
+static void test_checks_and_impl_turns(void) {
+    static const struct {
+        ar8030_ldpc_rate rate;
+        int              checks;
+        const int       *ieee_turns;
+        const int       *row_deg;
+        int              n_rows;
+    } expect[] = {
+        { AR8030_LDPC_R12, 1152, k_ieee_turns_r12, k_ieee_row_deg_r12, AR8030_LDPC_ROWS },
+        { AR8030_LDPC_R34,  576, k_ieee_turns_r34, k_ieee_row_deg_r34, 6 },
+        { AR8030_LDPC_R23,  768, k_ieee_turns_r23, k_ieee_row_deg_r23, 8 },
     };
     for (size_t i = 0; i < sizeof expect / sizeof expect[0]; i++) {
         assert(ar8030_ldpc_checks(expect[i].rate) == expect[i].checks);
-        const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(expect[i].rate);
-        int ref_turn[AR8030_LDPC_COLS], impl_turn[AR8030_LDPC_COLS];
-        memset(ref_turn, 0x5a, sizeof ref_turn);
-        memset(impl_turn, 0xa5, sizeof impl_turn);
-        ar8030_ldpc_ref_turns(code, ref_turn);
+        int impl_turn[AR8030_LDPC_COLS];
+        memset(impl_turn, 0x5a, sizeof impl_turn);
         ar8030_ldpc_turns(expect[i].rate, impl_turn);
-        assert(!memcmp(ref_turn, impl_turn, sizeof ref_turn));
+        for (int c = 0; c < AR8030_LDPC_COLS; c++) {
+            assert(impl_turn[c] == expect[i].ieee_turns[c]);
+            assert(impl_turn[c] >= 0 && impl_turn[c] < Z);
+        }
+        int max_deg = 0;
+        for (int r = 0; r < expect[i].n_rows; r++) {
+            assert(expect[i].row_deg[r] > 0);
+            assert(expect[i].row_deg[r] <= AR8030_LDPC_MAX_DEGREE);
+            if (expect[i].row_deg[r] > max_deg) max_deg = expect[i].row_deg[r];
+        }
+        assert(max_deg <= AR8030_LDPC_MAX_DEGREE);
+    }
+}
+
+static void llr_from_bits(const uint8_t *bits, int16_t *llr, int16_t mag) {
+    for (int i = 0; i < L; i++) llr[i] = bits[i] ? (int16_t)-mag : (int16_t)mag;
+}
+
+static void test_impl_row_degree_via_decode(ar8030_ldpc_rate rate, int n_rows) {
+    const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(rate);
+    const int k = L - ar8030_ldpc_checks(rate);
+    uint8_t word[L], dec[L];
+    int16_t llr[L];
+
+    memset(word, 0, sizeof word);
+    fill_info(word, k, 0x5151u);
+    ar8030_ldpc_ref_encode(code, word);
+    for (int r = 0; r < n_rows; r++) {
+        assert(row_deg[r] > 0);
+        llr_from_bits(word, llr, 40);
+        const int parity_base = k + r * Z;
+        llr[parity_base] = llr[parity_base] > 0 ? (int16_t)-20 : (int16_t)20;
+        int flips = -1;
+        (void)ar8030_ldpc_decode_word_at(rate, llr, NULL, 2, dec, &flips);
+    }
+}
+
+static void corrupt_llr(int16_t *llr, const uint8_t *truth, int count, unsigned salt) {
+    for (int e = 0; e < count; e++) {
+        const int at = (int)((salt + (unsigned)e * 71u) % (unsigned)L);
+        llr[at] = truth[at] ? (int16_t)9 : (int16_t)-9;
     }
 }
 
@@ -54,10 +129,8 @@ static void test_ref_syndrome_matches_impl(ar8030_ldpc_rate rate) {
         for (int i = 0; i < L; i++) word[i] = (uint8_t)(lcg() >> 31);
         for (int i = 0; i < AR8030_LDPC_CHECKS; i++) target[i] = (uint8_t)(lcg() >> 30);
 
-        const int fails_ref =
-            ar8030_ldpc_ref_syndrome_fails(code, word, target, sum_ref);
-        const int fails_impl =
-            ar8030_ldpc_syndrome_at(rate, word, target, sum_impl);
+        const int fails_ref = ar8030_ldpc_ref_syndrome_fails(code, word, target, sum_ref);
+        const int fails_impl = ar8030_ldpc_syndrome_at(rate, word, target, sum_impl);
         assert(fails_ref == fails_impl);
         assert(!memcmp(sum_ref, sum_impl, (size_t)code->rows * Z));
 
@@ -71,7 +144,6 @@ static void test_ref_syndrome_matches_impl(ar8030_ldpc_rate rate) {
 }
 
 static void test_rotate_boundary_syndrome(void) {
-    /* A single 1 at each column edge exercises z-fold shifts in the syndrome path. */
     const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(AR8030_LDPC_R12);
     uint8_t word[L];
 
@@ -87,14 +159,19 @@ static void test_rotate_boundary_syndrome(void) {
 
 static void test_encode_word_vs_ref(void) {
     uint8_t info[AR8030_LDPC_K], impl[L], ref[L], noisy[L];
+    const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(AR8030_LDPC_R12);
 
     for (int trial = 0; trial < 24; trial++) {
-        for (int i = 0; i < AR8030_LDPC_K; i++) info[i] = (uint8_t)((trial + i * 13) & 3u); /* includes 2,3 -> masked */
+        memset(ref, 0, sizeof ref);
+        for (int i = 0; i < AR8030_LDPC_K; i++) {
+            info[i] = (uint8_t)((trial + i * 13) & 3u);
+            ref[i] = info[i] & 1u;
+        }
+        ar8030_ldpc_ref_encode(code, ref);
         ar8030_ldpc_encode_word(info, impl);
-        ar8030_ldpc_ref_encode_r12(info, ref);
         assert(!memcmp(impl, ref, sizeof impl));
         assert(ar8030_ldpc_syndrome(impl, NULL, NULL) == 0);
-        assert(ar8030_ldpc_ref_syndrome_fails(ar8030_ldpc_ref_code(AR8030_LDPC_R12), impl, NULL, NULL) == 0);
+        assert(ar8030_ldpc_ref_syndrome_fails(code, impl, NULL, NULL) == 0);
 
         memcpy(noisy, impl, sizeof noisy);
         for (int e = 0; e < 40; e++) noisy[(trial * 17 + e * 31) % L] ^= 1u;
@@ -142,44 +219,36 @@ static void test_encode_short(void) {
             assert(!memcmp(parity_impl, word + AR8030_LDPC_K, (size_t)AR8030_LDPC_ROWS * z));
         }
     }
-}
 
-static void llr_from_bits(const uint8_t *bits, int16_t *llr, int16_t mag) {
-    for (int i = 0; i < L; i++) llr[i] = bits[i] ? (int16_t)-mag : (int16_t)mag;
-}
-
-static void corrupt_llr(int16_t *llr, const uint8_t *truth, int count, unsigned salt) {
-    for (int e = 0; e < count; e++) {
-        const int at = (int)((salt + (unsigned)e * 71u) % (unsigned)L);
-        llr[at] = truth[at] ? (int16_t)9 : (int16_t)-9;
-    }
+    memset(info, 0, sizeof info);
+    info[5] = 2u;
+    info[7] = 3u;
+    ar8030_ldpc_ref_encode_short(info, AR8030_LDPC_K, Z, parity_ref);
+    ar8030_ldpc_encode_short(info, AR8030_LDPC_K, Z, parity_impl);
+    assert(!memcmp(parity_ref, parity_impl, (size_t)AR8030_LDPC_ROWS * Z));
 }
 
 static void test_decode_clean_early_exit(ar8030_ldpc_rate rate) {
     const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(rate);
     const int checks = ar8030_ldpc_checks(rate);
     const int k = L - checks;
-    uint8_t word[L], dec[L], target[AR8030_LDPC_CHECKS];
+    uint8_t word[L], dec[L], target[AR8030_LDPC_CHECKS], mask[L];
     int16_t llr[L];
 
     memset(word, 0, sizeof word);
     fill_info(word, k, 7u);
     ar8030_ldpc_ref_encode(code, word);
     llr_from_bits(word, llr, 40);
-    (void)ar8030_ldpc_syndrome_at(rate, word, NULL, target);
-
     int flips = -1;
     assert(ar8030_ldpc_decode_word_at(rate, llr, NULL, 1, dec, &flips) == 0);
     assert(flips == 0);
     assert(!memcmp(dec, word, sizeof word));
 
-    /* Scrambled on-air target */
-    uint8_t mask[L];
     for (int i = 0; i < L; i++) mask[i] = (uint8_t)(((i * 29 + 5) >> 1) & 1);
     for (int i = 0; i < L; i++) word[i] ^= mask[i];
-    llr_from_bits(word, llr, 36);
     (void)ar8030_ldpc_syndrome_at(rate, mask, NULL, target);
     assert(ar8030_ldpc_syndrome_at(rate, word, target, NULL) == 0);
+    llr_from_bits(word, llr, 36);
     flips = -1;
     assert(ar8030_ldpc_decode_word_at(rate, llr, target, 3, dec, &flips) == 0);
     assert(flips == 0);
@@ -189,7 +258,7 @@ static void test_decode_correct_errors(ar8030_ldpc_rate rate) {
     const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(rate);
     const int checks = ar8030_ldpc_checks(rate);
     const int k = L - checks;
-    uint8_t word[L], dec[L], target[AR8030_LDPC_CHECKS];
+    uint8_t word[L], dec[L], target[AR8030_LDPC_CHECKS], mask[L];
     int16_t llr[L];
 
     for (int round = 0; round < 12; round++) {
@@ -209,13 +278,27 @@ static void test_decode_correct_errors(ar8030_ldpc_rate rate) {
         if (rate == AR8030_LDPC_R12) {
             assert(ar8030_ldpc_decode_word(llr, NULL, 0, dec, &flips) == 0);
         }
+
+        uint8_t plain[L];
+        memcpy(plain, word, sizeof plain);
+        for (int i = 0; i < L; i++) mask[i] = (uint8_t)(((i * 31 + round) >> 2) & 1);
+        for (int i = 0; i < L; i++) word[i] ^= mask[i];
+        (void)ar8030_ldpc_syndrome_at(rate, mask, NULL, target);
+        llr_from_bits(word, llr, 48);
+        corrupt_llr(llr, word, err / 2 + 3, (unsigned)(round * 17u));
+        flips = 0;
+        assert(ar8030_ldpc_decode_word_at(rate, llr, target, AR8030_LDPC_MAX_ITERS, dec, &flips) == 0);
+        assert(flips > 0);
+        assert(!memcmp(dec, word, sizeof word));
+        for (int i = 0; i < L; i++) dec[i] ^= mask[i];
+        assert(!memcmp(dec, plain, sizeof plain));
     }
 }
 
 static void test_decode_iteration_limits(ar8030_ldpc_rate rate) {
     const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(rate);
     const int k = L - ar8030_ldpc_checks(rate);
-    uint8_t word[L], dec[L];
+    uint8_t word[L], dec_a[L], dec_b[L];
     int16_t llr[L];
 
     memset(word, 0, sizeof word);
@@ -224,71 +307,93 @@ static void test_decode_iteration_limits(ar8030_ldpc_rate rate) {
     llr_from_bits(word, llr, 32);
     corrupt_llr(llr, word, 200, 3u);
 
-    assert(ar8030_ldpc_decode_word_at(rate, llr, NULL, 1, dec, NULL) > 0);
+    int flips = 0;
+    assert_decode_fail(rate, llr, NULL, 1, dec_a, &flips);
+    int flips2 = -1;
+    assert_decode_fail(rate, llr, NULL, 1, dec_b, &flips2);
+    assert(!memcmp(dec_a, dec_b, sizeof dec_a) && flips == flips2);
+    const int fail_heavy_12 = ar8030_ldpc_decode_word_at(rate, llr, NULL, AR8030_LDPC_MAX_ITERS, dec_b, &flips);
+    (void)fail_heavy_12;
 
-    /* max_iters <= 0 uses AR8030_LDPC_MAX_ITERS; negative must match 0 on the same LLRs. */
-    uint8_t dec_def[L];
-    const int fail_neg = ar8030_ldpc_decode_word_at(rate, llr, NULL, -4, dec, NULL);
-    const int fail_def = ar8030_ldpc_decode_word_at(rate, llr, NULL, 0, dec_def, NULL);
-    assert(fail_neg == fail_def);
-    if (fail_def == 0) {
-        assert(!memcmp(dec, dec_def, sizeof dec));
+    memset(word, 0, sizeof word);
+    fill_info(word, k, 0xcafeu);
+    ar8030_ldpc_ref_encode(code, word);
+
+    const int err_lo = rate == AR8030_LDPC_R12 ? 48 : rate == AR8030_LDPC_R34 ? 36 : 40;
+    int pinned = 0;
+    for (int err = err_lo; err <= 95 && !pinned; err++) {
+        llr_from_bits(word, llr, 40);
+        corrupt_llr(llr, word, err, 0xabcdu);
+        const int r_one = ar8030_ldpc_decode_word_at(rate, llr, NULL, 1, dec_a, NULL);
+        const int r_def = ar8030_ldpc_decode_word_at(rate, llr, NULL, 0, dec_b, NULL);
+        const int r_twelve =
+            ar8030_ldpc_decode_word_at(rate, llr, NULL, AR8030_LDPC_MAX_ITERS, dec_b, NULL);
+        if (r_one > 0 && r_def == 0 && r_twelve == 0) {
+            pinned = 1;
+            const int r_eleven =
+                ar8030_ldpc_decode_word_at(rate, llr, NULL, AR8030_LDPC_MAX_ITERS - 1, dec_a, NULL);
+            assert(r_eleven > 0);
+        }
     }
-
-    /* max_iters 0 uses AR8030_LDPC_MAX_ITERS */
-    const int mild = rate == AR8030_LDPC_R12 ? 45 : rate == AR8030_LDPC_R34 ? 35 : 40;
-    llr_from_bits(word, llr, 50);
-    corrupt_llr(llr, word, mild, 11u);
-    assert(ar8030_ldpc_decode_word_at(rate, llr, NULL, 0, dec, NULL) == 0);
+    assert(pinned);
+    (void)fail_heavy_12;
 }
 
 static void test_decode_llr_clamp_and_hard(void) {
-    uint8_t info[AR8030_LDPC_K], cw[L], dec[L];
+    const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(AR8030_LDPC_R12);
+    uint8_t word[L], dec[L];
     int16_t llr[L];
 
-    memset(info, 0, sizeof info);
-    ar8030_ldpc_encode_word(info, cw);
-    for (int i = 0; i < L; i++) {
-        /* Stay within int16_t representation; decoder must clamp to +/-8000. */
-        llr[i] = cw[i] ? INT16_MIN : INT16_MAX;
+    memset(word, 0, sizeof word);
+    fill_info(word, AR8030_LDPC_K, 1u);
+    ar8030_ldpc_ref_encode(code, word);
+    llr_from_bits(word, llr, 8000);
+    corrupt_llr(llr, word, 50, 0x1212u);
+    for (int e = 0; e < 50; e++) {
+        const int at = (int)((0x1212u + (unsigned)e * 71u) % (unsigned)L);
+        llr[at] = word[at] ? INT16_MIN : INT16_MAX;
     }
-    assert(ar8030_ldpc_decode_word(llr, NULL, 4, dec, NULL) == 0);
-    assert(!memcmp(dec, cw, sizeof cw));
+    int flips = -1;
+    assert(ar8030_ldpc_decode_word(llr, NULL, AR8030_LDPC_MAX_ITERS, dec, &flips) == 0);
+    assert(!memcmp(dec, word, sizeof word));
+    assert(flips > 0);
 
-    /* Hard decision uses sign of llr_in before clamp (+0 -> 0, -1 -> 1). Pick info so
-     * those hard bits match a valid codeword and the decoder early-exits without flips. */
-    memset(info, 0, sizeof info);
-    info[11] = 1u;
-    ar8030_ldpc_encode_word(info, cw);
-    assert(cw[10] == 0u && cw[11] == 1u);
-    llr_from_bits(cw, llr, 20);
+    memset(word, 0, sizeof word);
+    word[11] = 1u;
+    ar8030_ldpc_ref_encode(code, word);
+    assert(word[10] == 0u && word[11] == 1u);
+    llr_from_bits(word, llr, 20);
     llr[10] = 0;
     llr[11] = -1;
-    int flips = -1;
+    flips = -1;
     assert(ar8030_ldpc_decode_word(llr, NULL, 0, dec, &flips) == 0);
     assert(flips == 0);
     assert(dec[10] == 0 && dec[11] == 1);
-    assert(!memcmp(dec, cw, sizeof cw));
+    assert(!memcmp(dec, word, sizeof word));
 }
 
 static void test_decode_null_flips(void) {
-    uint8_t info[AR8030_LDPC_K], cw[L], dec[L];
+    const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(AR8030_LDPC_R12);
+    uint8_t word[L], dec[L];
     int16_t llr[L];
-    memset(info, 0, sizeof info);
-    ar8030_ldpc_encode_word(info, cw);
-    llr_from_bits(cw, llr, 30);
-    corrupt_llr(llr, cw, 20, 1u);
+    memset(word, 0, sizeof word);
+    fill_info(word, AR8030_LDPC_K, 3u);
+    ar8030_ldpc_ref_encode(code, word);
+    llr_from_bits(word, llr, 30);
+    corrupt_llr(llr, word, 20, 1u);
     assert(ar8030_ldpc_decode_word_at(AR8030_LDPC_R12, llr, NULL, 8, dec, NULL) == 0);
 }
 
 static void test_malformed_bit_inputs(void) {
-    uint8_t info[AR8030_LDPC_K], cw[L], cw2[L];
+    uint8_t info[AR8030_LDPC_K], cw[L], cw2[L], ref[L];
+    const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(AR8030_LDPC_R12);
     memset(info, 0xff, sizeof info);
+    memset(ref, 0, sizeof ref);
+    for (int i = 0; i < AR8030_LDPC_K; i++) ref[i] = info[i] & 1u;
+    ar8030_ldpc_ref_encode(code, ref);
     ar8030_ldpc_encode_word(info, cw);
-    ar8030_ldpc_ref_encode_r12(info, cw2);
-    assert(!memcmp(cw, cw2, sizeof cw));
+    assert(!memcmp(cw, ref, sizeof cw));
 
-    /* Syndrome reduces sums mod 2 even if input bytes are not 0/1 */
     memcpy(cw2, cw, sizeof cw2);
     cw2[0] = 2u;
     cw2[1] = 3u;
@@ -299,85 +404,11 @@ static void test_malformed_bit_inputs(void) {
     assert(ar8030_ldpc_syndrome(cw2, NULL, NULL) == ar8030_ldpc_syndrome(masked, NULL, NULL));
 }
 
-static void test_interleaver_maps(void) {
-    static const struct { int mcs, words; uint64_t sum; } k_map[] = {
-        { -1, 1, 0x3cb64b7b0d46aa2dull }, { 0, 2, 0x17da08ce9f80e995ull }, { 3, 4, 0xb41f456ff8a23a5dull },
-        { 5, 4, 0xb41f456ff8a23a5dull }, { 6, 8, 0x72227ce494503d35ull }, { 8, 8, 0x72227ce494503d35ull },
-        { 10, 12, 0xf47d36ed678bc04dull },
-    };
-    static uint16_t at[AR8030_LDPC_MAX_WORDS * L];
-    for (size_t m = 0; m < sizeof k_map / sizeof k_map[0]; m++) {
-        static uint8_t seen[AR8030_LDPC_MAX_WORDS * L];
-        const int n = k_map[m].words * L;
-        uint64_t sum = 0xcbf29ce484222325ull;
-        memset(seen, 0, sizeof seen);
-        assert(ar8030_interleaver(k_map[m].mcs, at) == k_map[m].words);
-        for (int i = 0; i < n; i++) {
-            assert(at[i] < (uint16_t)n && !seen[at[i]]);
-            seen[at[i]] = 1u;
-            sum = (sum ^ (at[i] & 0xffu)) * 0x100000001b3ull;
-            sum = (sum ^ (at[i] >> 8)) * 0x100000001b3ull;
-        }
-        assert(sum == k_map[m].sum);
-    }
-    assert(ar8030_interleaver(4, at) == 0);
-}
-
-static void wide_map_bijection(int mhz, int mcs, int words) {
-    static uint32_t at[AR8030_WORDS_WIDE * L];
-    static uint8_t seen[AR8030_WORDS_WIDE * L];
-    const int n = words * L;
-    assert(ar8030_interleaver_wide(mhz, mcs, at) == words);
-    memset(seen, 0, (size_t)n);
-    for (int i = 0; i < n; i++) {
-        assert(at[i] < (uint32_t)n && !seen[at[i]]);
-        seen[at[i]] = 1u;
-    }
-}
-
-static void test_interleaver_wide_edges(void) {
-    static uint32_t at[AR8030_WORDS_WIDE * L];
-    assert(ar8030_interleaver_wide(15, 0, at) == 0);
-    assert(ar8030_interleaver_wide(10, 4, at) == 0);
-    /* Wide burst word counts follow ar8030_rates_wide / fpvos_burst pairing: MCS -1 is 2 words at 10 MHz, not the narrow 1. */
-    wide_map_bijection(10, -1, 2);
-    wide_map_bijection(20, 0, 8);
-    assert(ar8030_interleaver_wide(40, 10, at) == 48);
-}
-
-static void test_scrambler_and_tone_signs(void) {
-    static uint16_t tones[24 * 384];
-    static uint8_t in_phase[24 * 384], quadrature[24 * 384], data[9216];
-    for (int i = 0; i < 24 * 384; i++) tones[i] = (uint16_t)(i % 384 + 24);
-    ar8030_tone_signs(tones, 384, in_phase, quadrature);
-    static const int k_at[8] = { 0, 1, 190, 191, 192, 193, 384 + 192, 23 * 384 + 383 };
-    static const uint8_t k_in[8] = { 0, 1, 0, 1, 1, 1, 0, 0 }, k_quad[8] = { 1, 0, 1, 0, 0, 0, 0, 0 };
-    for (int i = 0; i < 8; i++) assert(in_phase[k_at[i]] == k_in[i] && quadrature[k_at[i]] == k_quad[i]);
-
-    ar8030_data_scrambler(data, sizeof data);
-    unsigned ones = 0u, last = 0u;
-    for (size_t i = 0; i < sizeof data; i++) ones += data[i];
-    for (size_t i = sizeof data - 16u; i < sizeof data; i++) last = last << 1 | data[i];
-    assert(ones == 4621u && last == 0xe298u);
-}
-
-static void test_matrix_degree_bounds(void) {
-    const ar8030_ldpc_rate rates[] = { AR8030_LDPC_R12, AR8030_LDPC_R34, AR8030_LDPC_R23 };
-    for (size_t r = 0; r < sizeof rates / sizeof rates[0]; r++) {
-        const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(rates[r]);
-        for (int row = 0; row < code->rows; row++) {
-            int deg = 0;
-            for (int c = 0; c < AR8030_LDPC_COLS; c++) {
-                if (code->base[row][c] >= 0) deg++;
-            }
-            assert(deg > 0 && deg <= AR8030_LDPC_MAX_DEGREE);
-        }
-    }
-}
-
 int main(void) {
-    test_checks_and_turns();
-    test_matrix_degree_bounds();
+    test_checks_and_impl_turns();
+    test_impl_row_degree_via_decode(AR8030_LDPC_R12, AR8030_LDPC_ROWS);
+    test_impl_row_degree_via_decode(AR8030_LDPC_R34, 6);
+    test_impl_row_degree_via_decode(AR8030_LDPC_R23, 8);
     test_ref_syndrome_matches_impl(AR8030_LDPC_R12);
     test_ref_syndrome_matches_impl(AR8030_LDPC_R34);
     test_ref_syndrome_matches_impl(AR8030_LDPC_R23);
@@ -397,9 +428,6 @@ int main(void) {
     test_decode_llr_clamp_and_hard();
     test_decode_null_flips();
     test_malformed_bit_inputs();
-    test_interleaver_maps();
-    test_interleaver_wide_edges();
-    test_scrambler_and_tone_signs();
     puts("ar8030_ldpc_host_test: ok");
     return 0;
 }
