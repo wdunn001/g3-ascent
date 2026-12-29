@@ -41,6 +41,7 @@
 #include "fpvos_rx_gain.h"
 #include "fpvos_session.h"
 #include "fpvos_strips_gate.h"
+#include "fpvos_join_parse.h"
 #include "fpvos_view_internal.h"
 #include "fpvos_wide.h"
 #include "fpvos_width.h"
@@ -534,42 +535,6 @@ static void join_pair_save(const join_ctx *c, const fpvos_link *l) {
     if (!ok || rename(tmp, c->pair_path) != 0) (void)remove(tmp);
 }
 
-static int join_ground_own(uint8_t ground[4]) {
-    char line[4096];
-    FILE *f = fopen(TG_FPVOS_GROUND_SERIAL_FILE, "r");
-    const int ok = f && fgets(line, sizeof line, f) && fpvos_ground_from_cmdline(line, TG_FPVOS_GROUND_SERIAL_KEY, ground) == 0;
-    if (f) fclose(f);
-    return ok ? 0 : -1;
-}
-
-/* Our address: the one the air unit knows from the pairing before, else the one of these goggles (fpvos_ground.h), which is
- * also what we pair with. A random one only if they have none. */
-static void join_pair_load(join_ctx *c, int bind, uint8_t ground[4], uint8_t air[4], int *have_ground, int *have_air) {
-    char line[64], name[8];
-    unsigned v[4];
-    *have_ground = *have_air = 0;
-    FILE *f = fopen(c->pair_path, "r");
-    while (f && fgets(line, sizeof line, f)) {
-        if (sscanf(line, "%7s %2x%2x%2x%2x", name, &v[0], &v[1], &v[2], &v[3]) != 5) continue;
-        uint8_t *to = !strcmp(name, "ground") ? ground : !strcmp(name, "air") ? air : NULL;
-        if (!to) continue;
-        for (int i = 0; i < 4; i++) to[i] = (uint8_t)v[i];
-        *(to == ground ? have_ground : have_air) = 1;
-    }
-    if (f) fclose(f);
-    if (*have_ground && !bind) return;
-    if (join_ground_own(ground) == 0) {
-        *have_ground = 1;
-        *have_air = 0;
-        return;
-    }
-    printf("join: these goggles have no serial to make an address from\n");
-    if (*have_ground) return;
-    f = fopen("/dev/urandom", "rb");
-    *have_ground = f && fread(ground, 1u, 4u, f) == 4u;
-    if (f) fclose(f);
-    *have_air = 0;
-}
 
 /* Whose bursts these are, for both images: rx_mu is held, or nothing runs yet */
 static void join_use_air(join_ctx *c, const uint8_t air[4]) {
@@ -1619,65 +1584,6 @@ static int join_predict(const join_ctx *c, uint32_t near_lin, int dir, uint32_t 
     return 0;
 }
 
-static void join_fill_args(int argc, char **argv, int *ok, const char **assets, int *bind, uint8_t *ch,
-                           uint8_t *gain, int *live, uint32_t *ant, double *carrier_hz,
-                           int32_t *lat, double *ul_us, uint32_t *slots, uint32_t *secs,
-                           ar8030_s2_rfc_tx_fe_opts *fe, fpvos_rate *rate) {
-    for (int i = 2; i < argc; i++) {
-        const char *a = argv[i];
-        if (!strncmp(a, "--assets=", 9)) *assets = a + 9;
-        else if (!strcmp(a, "--bind")) *bind = 1;
-        else if (!strncmp(a, "--channel=", 10)) {
-            int v = atoi(a + 10);
-            if (v >= 0 && v < (int)OPEN8030_CHANNEL_COUNT) *ch = (uint8_t)v;
-            else *ok = 0;
-        } else if (!strncmp(a, "--tx-gain=", 10)) {
-            unsigned long g = strtoul(a + 10, NULL, 0);
-            if (g > 0xffu || !ar8030_s2_tx_gain_is_safe((uint8_t)g)) {
-                fprintf(stderr, "join: unsafe --tx-gain=0x%lx rejected (allowed 0x%02x..0x%02x)\n",
-                        g, AR8030_S2_TX_GAIN_SAFE_MIN, AR8030_S2_TX_GAIN_SAFE_MAX);
-                *ok = 0;
-            } else {
-                *gain = (uint8_t)g;
-            }
-        } else if (!strcmp(a, "--live-tx")) *live = 1;
-        else if (!strncmp(a, "--ant=", 6)) {
-            if (!strcmp(a + 6, "auto")) *ant = 0xffu;
-            else if (atoi(a + 6) >= 0 && atoi(a + 6) < 4) *ant = (uint32_t)atoi(a + 6);
-            else *ok = 0;
-        } else if (!strncmp(a, "--carrier-hz=", 13)) *carrier_hz = atof(a + 13);
-        else if (!strncmp(a, "--latency=", 10)) *lat = (int32_t)strtol(a + 10, NULL, 0);
-        else if (!strncmp(a, "--ul-us=", 8)) *ul_us = atof(a + 8);
-        else if (!strncmp(a, "--slots=", 8)) {
-            char *e = NULL;
-            slots[0] = (uint32_t)strtoul(a + 8, &e, 0);
-            if (e && *e == ',') slots[1] = (uint32_t)strtoul(e + 1, NULL, 0);
-            else *ok = 0;
-        } else if (!strncmp(a, "--seconds=", 10)) *secs = (uint32_t)strtoul(a + 10, NULL, 0);
-        else if (!strncmp(a, "--mcs=", 6)) {
-            if (fpvos_rate_parse(rate, a + 6) != 0) {
-                fprintf(stderr, "join: --mcs=-1|0|3|5|6|8|10|auto[:MAX]\n");
-                *ok = 0;
-            }
-        }
-        else if (!strncmp(a, "--fem2=", 7)) {
-            unsigned t2 = 0, r2 = 0;
-            if (sscanf(a + 7, "%x:%x", &t2, &r2) == 2 && t2 <= 0xffu && r2 <= 0xffu) {
-                fe->fem_bank2_en = 1u; fe->fem_bank2_tx = (uint8_t)t2; fe->fem_bank2_rx = (uint8_t)r2;
-            }
-        }
-        else if (!strcmp(a, "--rx-off")) fe->rx_off = 1u;   /* ant 2/3 */
-        else if (!strcmp(a, "--no-rx-mute")) fe->rx_mute = 0u; /* ant 0/1 */
-        else if (i == 2 && !strcmp(a, "--session")) { /* handled by cmd_join */ }
-        else if (!strcmp(a, "--free-run") || !strcmp(a, "--no-seek") || !strcmp(a, "--no-both") || !strncmp(a, "--width=", 8) || !strncmp(a, "--video=", 8) || !strcmp(a, "--free-panel") ||
-                 !strcmp(a, "--quad") || !strncmp(a, "--region=", 9) || !strncmp(a, "--tx-power=", 11) || !strncmp(a, "--tx-cap=", 9) || !strncmp(a, "--air-power=", 12) ||
-                 !strncmp(a, "--tx-rms=", 9) || !strcmp(a, "--no-tx-cal")) { /* handled by cmd_join */ }
-        else {
-            fprintf(stderr, "join: unknown option %s\n", a);
-            *ok = 0;
-        }
-    }
-}
 
 typedef struct {
     join_ctx          *c;
@@ -2254,26 +2160,31 @@ static int join_seek(join_ctx *c, uint32_t sel, int tries, int *err, uint32_t *s
  * Without --live-tx (DRYRUN) the scheduler splices a benign no-op RFC program and never enables
  * TXDFE or the RFIC TX chain; slots are still refilled so the whole timing/refill path runs. */
 int cmd_join(int argc, char **argv) {
-    const char *assets = NULL;
-    const char *reg_str = "auto";
-    int bind = 0, live = 0, ok = 1, do_tx_cal = 1;
-    double tx_pwr_dbm = 0.5 * (double)TG_S2DSP_TX_PWR_DEFAULT_CAP_HDB;
-    double tx_cap_dbm = 0.5 * (double)TG_S2DSP_TX_PWR_MAX_CAP_HDB;
-    uint8_t ch = (uint8_t)TG_FPVOS_OPEN8030_DEFAULT_CHANNEL;
-    uint8_t gain = AR8030_S2_TX_GAIN_SAFE_MAX;
-    uint32_t ant = 1u, secs = 0u;
-    int32_t lat = (int32_t)TG_S2DSP_L1C_LITE_RFC_LATENCY_TICKS;
-    uint32_t slots[2] = { S2_TX_SLOT0, S2_TX_SLOT1 };
-    ar8030_s2_rfc_tx_fe_opts fe;
-    memset(&fe, 0, sizeof fe);
+    fpvos_join_args ja = {
+        .ok = 1,
+        .ch = (uint8_t)TG_FPVOS_OPEN8030_DEFAULT_CHANNEL,
+        .gain = AR8030_S2_TX_GAIN_SAFE_MAX,
+        .ant = 1u,
+        .lat = (int32_t)TG_S2DSP_L1C_LITE_RFC_LATENCY_TICKS,
+        .slots = { S2_TX_SLOT0, S2_TX_SLOT1 },
+    };
+    memset(&ja.fe, 0, sizeof ja.fe);
     /* Goggles 3 5.8 GHz Band-4 Bank-1 external FEM: Ch0 PA TX = 0x57, RX restore = 0x4b */
-    fe.fem_bank1_en = 1u;
-    fe.fem_bank1_tx = 0x57u;
-    fe.fem_bank1_rx = 0x4bu;
-    fe.fem_bank2_en = 1u; /* 6 to 7 dB more on air */
-    fe.fem_bank2_tx = 0x01u;
-    fe.fem_bank2_rx = 0x02u;
-    fe.rx_mute = 1u; /* the video after our reply comes out cleaner (s2-docs 07) */
+    ja.fe.fem_bank1_en = 1u;
+    ja.fe.fem_bank1_tx = 0x57u;
+    ja.fe.fem_bank1_rx = 0x4bu;
+    ja.fe.fem_bank2_en = 1u; /* 6 to 7 dB more on air */
+    ja.fe.fem_bank2_tx = 0x01u;
+    ja.fe.fem_bank2_rx = 0x02u;
+    ja.fe.rx_mute = 1u; /* the video after our reply comes out cleaner (s2-docs 07) */
+    fpvos_join_cli jc = {
+        .ok = 1,
+        .comb_ants = 2,
+        .reg_str = "auto",
+        .tx_pwr_dbm = 0.5 * (double)TG_S2DSP_TX_PWR_DEFAULT_CAP_HDB,
+        .tx_cap_dbm = 0.5 * (double)TG_S2DSP_TX_PWR_MAX_CAP_HDB,
+        .do_tx_cal = 1,
+    };
     join_ctx *c = calloc(1, sizeof *c);
     if (!c) return 1;
     c->carrier_hz = JOIN_CARRIER_HZ;
@@ -2282,49 +2193,45 @@ int cmd_join(int argc, char **argv) {
     c->tx_rms = 500.0f;
     c->ul_us = 3285.0; /* on air some 20 us later: the latency was calibrated on leakage (docs/status.md) */
     (void)fpvos_rate_parse(&c->rate, "auto"); /* --mcs= is for the bench */
-    join_fill_args(argc, argv, &ok, &assets, &bind, &ch, &gain, &live, &ant, &c->carrier_hz, &lat, &c->ul_us, slots, &secs, &fe, &c->rate);
+    ja.carrier_hz = c->carrier_hz;
+    ja.ul_us = c->ul_us;
+    ja.rate = c->rate;
+    fpvos_join_fill_args(argc, argv, &ja);
+    fpvos_join_parse_cli(argc, argv, &jc);
+    int ok = ja.ok && jc.ok;
+    const char *assets = ja.assets;
+    const int bind = ja.bind;
+    const int live = ja.live;
+    const uint8_t ch = ja.ch;
+    const uint8_t gain = ja.gain;
+    const uint32_t ant = ja.ant;
+    const int32_t lat = ja.lat;
+    const uint32_t secs = ja.secs;
+    ar8030_s2_rfc_tx_fe_opts fe = ja.fe;
+    const uint32_t *slots = ja.slots;
+    const double tx_pwr_dbm = jc.tx_pwr_dbm;
+    const double tx_cap_dbm = jc.tx_cap_dbm;
+    const int do_tx_cal = jc.do_tx_cal;
+    const uint32_t reg_blk = jc.reg_blk;
+    const int reg_auto = jc.reg_auto;
+    const char *reg_cc = jc.reg_cc;
+    c->rate = ja.rate;
+    c->carrier_hz = ja.carrier_hz;
+    c->ul_us = ja.ul_us;
+    c->tx_rms = jc.tx_rms ? jc.tx_rms : c->tx_rms;
+    c->air_fixed = jc.air_fixed;
+    c->free_run = jc.free_run;
+    c->free_panel = jc.free_panel;
+    if (jc.width_mhz) {
+        fpvos_width_init(&c->widths, jc.width_mhz, !jc.width_automatic);
+        c->width = jc.width_mhz == 5 && jc.width_automatic ? 20 : jc.width_mhz;
+    }
+    if (jc.have_video) c->mode = jc.video;
     /* Receive from the radio's IQ dump ring. */
     uint32_t stream_f = ant < 4u ? S2_STREAM_F_RING : 0u;
-    int comb_ants = 2;
+    const int comb_ants = jc.comb_ants;
     c->seek = !bind; /* what is known is the air unit from before */
-    for (int i = 2; i < argc; i++) {
-        if (!strcmp(argv[i], "--free-run")) c->free_run = 1;
-        else if (!strcmp(argv[i], "--no-seek")) c->seek = 0;
-        else if (!strncmp(argv[i], "--width=", 8)) {
-            const int automatic = !strncmp(argv[i] + 8, "auto:", 5), most = fpvos_width_parse(argv[i] + (automatic ? 13 : 8));
-            fpvos_width_init(&c->widths, most, !automatic);
-            c->width = most == 5 && automatic ? 20 : most; /* the setting can change */
-            if (!most) ok = 0;
-        }
-        else if (!strncmp(argv[i], "--video=", 8)) {
-            ar8030_picture_mode *m = &c->mode;
-            if (sscanf(argv[i] + 8, "%ux%u@%u", &m->width, &m->height, &m->fps) != 3 || m->width < 320u || m->width > 1920u || m->width % 2u ||
-                m->height < 240u || m->height > 1080u || m->height % 2u || m->fps < 1u || m->fps > 255u) ok = 0;
-        }
-        else if (!strcmp(argv[i], "--free-panel")) c->free_panel = 1;
-        else if (!strcmp(argv[i], "--no-both")) comb_ants = 1;
-        else if (!strcmp(argv[i], "--quad")) comb_ants = 4;
-        else if (!strncmp(argv[i], "--region=", 9)) reg_str = argv[i] + 9;
-        else if (!strncmp(argv[i], "--tx-power=", 11)) tx_pwr_dbm = atof(argv[i] + 11);
-        else if (!strncmp(argv[i], "--tx-cap=", 9)) tx_cap_dbm = atof(argv[i] + 9);
-        else if (!strncmp(argv[i], "--tx-rms=", 9)) {
-            float rms = (float)atof(argv[i] + 9);
-            if (rms >= 20.0f && rms <= 2000.0f) c->tx_rms = rms;
-            else ok = 0;
-        }
-        else if (!strcmp(argv[i], "--no-tx-cal")) do_tx_cal = 0;
-        else if (!strncmp(argv[i], "--air-power=", 12)) { /* bench: with FPVOS_AIR=1, and the air unit set to "up to" a higher one */
-            c->air_fixed = atoi(argv[i] + 12);
-            if (c->air_fixed < 13 || c->air_fixed > 26) ok = 0;
-        }
-    }
-    uint32_t reg_blk = FPVOS_TX_REGION_CE;
-    int reg_auto = 1;
-    char reg_cc[4] = { 0 };
-    if (fpvos_tx_parse_region(reg_str, &reg_blk, &reg_auto, reg_cc) != 0) {
-        fprintf(stderr, "join: invalid --region=%s (use auto|ce|fcc|0..14)\n", reg_str);
-        ok = 0;
-    }
+    if (jc.no_seek) c->seek = 0;
     c->comb_ants = comb_ants;
     c->secs = secs;
     c->live_tx = live;
@@ -2409,7 +2316,7 @@ int cmd_join(int argc, char **argv) {
     uint8_t ground[4] = { 0 }, air[4] = { 0 };
     int have_ground = 0, have_air = 0;
     snprintf(c->pair_path, sizeof c->pair_path, "%s/pair", assets);
-    join_pair_load(c, bind, ground, air, &have_ground, &have_air);
+    fpvos_join_pair_load(c->pair_path, NULL, bind, ground, air, &have_ground, &have_air);
     if (!have_ground) {
         fprintf(stderr, "join: no address\n");
         free(c);
