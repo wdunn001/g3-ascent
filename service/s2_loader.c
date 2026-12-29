@@ -98,6 +98,9 @@ static void sched_tlm_parse(const uint32_t *w, size_t nwords, s2_sched_tlm *out)
 
 #ifdef __ANDROID__
 
+/* Another thread or a signal handler sets it */
+static int stopped(const volatile int *stop) { return stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE); }
+
 #define AGENT_PROP "dji.sdrs_agent_service"
 #define AGENT_SVC  "init.svc.dji_sdrs_agent"
 #define AGENT_MS   3000
@@ -237,7 +240,7 @@ static int usb_wait(int vid, int pid, int ms, const volatile int *stop) {
             if (fd >= 0) close(fd);
         }
         usleep(50000);
-    } while (mono_us() < end && (!stop || !*stop));
+    } while (mono_us() < end && !stopped(stop));
     return -1;
 }
 
@@ -478,7 +481,7 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     r = -1;
 
     for (size_t i = 0; i < sizeof k_stage / sizeof *k_stage; i++) {
-        if ((stop && *stop) || fb_file(fd, k_stage[i].part, k_stage[i].file) < 0) goto done;
+        if (stopped(stop) || fb_file(fd, k_stage[i].part, k_stage[i].file) < 0) goto done;
     }
     /* Stage active 8 KiB pwr.bin regulatory region block into volatile SHARERAM 0x73000000. */
     {
@@ -530,7 +533,7 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     /* Confirm standalone L1C mailbox magic, version, and advancing heartbeat via single aligned dw. */
     uint32_t magic = 0u, ver = 0u, hb0 = 0u, hb1 = 0u;
     int alive = 0;
-    for (int i = 0; i < 20 && (!stop || !*stop); i++) {
+    for (int i = 0; i < 20 && !stopped(stop); i++) {
         usleep(50000);
         uint32_t m = 0u, v = 0u, h = 0u;
         if (lk_read_3words(tty, l1c_dtcm, &m, &v, &h) == 0) {
@@ -586,7 +589,7 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
                         lk_write_word(tty, (uint32_t)TG_S2DSP_CP_SYS_GATE0, 0u) == 0;
         uint32_t cmagic = 0u, cver = 0u, cready = 0u, chb0 = 0u, chb1 = 0u;
         int cp_alive = 0;
-        for (int i = 0; cp_kicked && i < 12 && (!stop || !*stop); i++) {
+        for (int i = 0; cp_kicked && i < 12 && !stopped(stop); i++) {
             usleep(40000);
             uint32_t m = 0u, v = 0u, rdy = 0u, h = 0u;
             if (lk_read_3words(tty, cp_ctrl, &m, &v, &rdy) == 0 &&
@@ -1252,7 +1255,7 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
         uint64_t drain_until = 0;
         while (ok && !aborted && (continuous || got_frames < n_frames) && inflight > 0) {
             if (pull && !draining && mono_us() - last_in_us > 1500000u) { ok = 0; break; }
-            if (stop && *stop) {
+            if (stopped(stop)) {
                 if (!pull) { aborted = 1; break; }
                 if (!draining) { draining = 1; drain_until = mono_us() + 200000u; }
                 if (end_sent && out_inflight == 0) { aborted = 1; break; }
@@ -1353,7 +1356,7 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
                         }
                     }
                 }
-                if (!aborted && (continuous || got_frames < n_frames) && !(stop && *stop)) {
+                if (!aborted && (continuous || got_frames < n_frames) && !stopped(stop)) {
                     u->actual_length = 0;
                     u->status = 0;
                     if (ioctl(fd, USBDEVFS_SUBMITURB, u) < 0) { ok = 0; break; }

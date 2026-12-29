@@ -187,7 +187,7 @@ static void *peek_producer(void *arg) {
 
 /* The USB thread's side against the control thread's: every slot arrives whole and in order */
 static void test_peek_threads(void) {
-    static fpvos_join_peek_q p;
+    fpvos_join_peek_q p = { 0 };
     uint8_t *slots = calloc(PEEK_QUEUE, FPVOS_BURST_SLOT);
     assert(slots);
     __atomic_store_n(&p.slots, slots, __ATOMIC_RELEASE);
