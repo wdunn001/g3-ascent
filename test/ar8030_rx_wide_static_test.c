@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { L = AR8030_LDPC_N, D = AR8030_DATA_MOST, P = AR8030_PILOTS_MOST, PERIOD = 2047, SYM = (int)AR8030_DL_DATA_SYMBOLS };
+enum { L = AR8030_LDPC_N, D = AR8030_DATA_MOST, P = AR8030_PILOTS_MOST, P5 = AR8030_WIDE_PILOTS, PERIOD = 2047, SYM = (int)AR8030_DL_DATA_SYMBOLS };
 
 /* Expected geometry from ar8030_rx_wide.h and docs/architecture.md (not from ar8030_width_of tables). */
 static void expect_geometry(int mhz) {
@@ -113,6 +113,74 @@ static void test_tones_wide_places(void) {
     }
 }
 
+static int turn_of(int tone, int by) { return ((tone % by) + by) % by; }
+
+/* The tones of a wide symbol from the 5 MHz ones (ar8030_gen_pilots_5m(), measured on air there). architecture.md: "the same symbols with
+ * twice the tones", and twice again. So the comb goes on in the same steps of 18 tones to the edges of the band, the empty tones
+ * lie halfway between, and all others have data, in rising order. */
+static void test_comb_goes_on_from_5m(int mhz) {
+    static uint16_t narrow[SYM * P5], pilots[SYM * P], data[SYM * D];
+    static int8_t signs[SYM * P];
+    static uint8_t in_phase[SYM * D], quadrature[SYM * D];
+    const ar8030_width *w = ar8030_width_of(mhz);
+    ar8030_gen_pilots_5m(narrow, NULL, NULL);
+    ar8030_tones_wide(mhz, pilots, signs, data, in_phase, quadrature);
+    for (int s = 0; s < SYM; s++) {
+        const int at = turn_of(ar8030_tone_5m(narrow[s * P5]), 18);
+        int np = 0, nd = 0, empty = 0;
+        for (int j = 1; j < P5; j++) assert(turn_of(ar8030_tone_5m(narrow[s * P5 + j]), 18) == at);
+        for (int t = 1 - w->mid; t < w->mid; t++) {
+            if (t == 0) continue;
+            if (turn_of(t, 18) == at) {
+                assert(np < w->pilots && pilots[s * w->pilots + np++] == t + w->mid);
+            } else if (turn_of(t, 9) == at % 9) {
+                empty++;
+            } else {
+                assert(nd < w->data && data[s * w->data + nd++] == t + w->mid);
+            }
+        }
+        assert(np == w->pilots && nd == w->data && empty == w->pilots);
+    }
+}
+
+/* The pilots' signs run along the comb, empty tones counted. architecture.md: they start 144 places on at 5 MHz, 96 at 10, 0 at 20 and
+ * 40. So pilot j (every second place) has the sign that 5 MHz's pilot j - (144 - start) / 2 has. Outside those the sequence
+ * itself decides: x^11 + x^10 + x^3 + x^2 + 1 (ar8030_dsp_rx.h; +1 is a 1), which every second place of it obeys as well. */
+static void test_pilot_signs(int mhz) {
+    static uint16_t narrow[SYM * P5], pilots[SYM * P], data[SYM * D];
+    static int8_t known[SYM * P5], signs[SYM * P];
+    static uint8_t in_phase[SYM * D], quadrature[SYM * D];
+    const ar8030_width *w = ar8030_width_of(mhz);
+    const int first = (144 - (mhz == 10 ? 96 : 0)) / 2;
+    ar8030_gen_pilots_5m(narrow, known, NULL);
+    ar8030_tones_wide(mhz, pilots, signs, data, in_phase, quadrature);
+    for (int s = 0; s < SYM; s++) {
+        const int8_t *v = signs + s * w->pilots;
+        for (int j = 0; j < P5 && first + j < w->pilots; j++) assert(v[first + j] == known[s * P5 + j]);
+        for (int j = 11; j < w->pilots; j++) assert((v[j] > 0) == ((v[j - 2] > 0) ^ (v[j - 3] > 0) ^ (v[j - 10] > 0) ^ (v[j - 11] > 0)));
+    }
+}
+
+/* architecture.md: the data tones' signs are x^11 + x^9 + 1 at (tone - symbol) % 2047, the tone counted from DC; at 20 and 40 MHz at
+ * (tone - symbol - 432) % 2047. The in-phase one is inverted on even symbols. The sequence is made here by that polynomial; its first
+ * 11 bits are in no document, so they are a pin. */
+static void test_data_signs(int mhz) {
+    static uint16_t pilots[SYM * P], data[SYM * D];
+    static int8_t signs[SYM * P];
+    static uint8_t in_phase[SYM * D], quadrature[SYM * D];
+    const ar8030_width *w = ar8030_width_of(mhz);
+    const int before = mhz == 10 ? 0 : 432;
+    uint8_t seq[PERIOD];
+    for (int i = 0; i < PERIOD; i++) seq[i] = i < 11 ? "00010111000"[i] == '1' : seq[i - 2] ^ seq[i - 11];
+    ar8030_tones_wide(mhz, pilots, signs, data, in_phase, quadrature);
+    for (int s = 0; s < SYM; s++) {
+        for (int j = s * w->data; j < (s + 1) * w->data; j++) {
+            const uint8_t want = seq[turn_of(data[j] - w->mid - s - before, PERIOD)];
+            assert(quadrature[j] == want && in_phase[j] == (s % 2 == 0 ? !want : want));
+        }
+    }
+}
+
 static void test_marks_10m(void) {
     const ar8030_width *w = ar8030_width_of(10);
     for (int m = 0; m < AR8030_MARKS_10M; m++) {
@@ -159,6 +227,12 @@ int main(void) {
     test_interleaver_word_counts();
     test_tones_wide_invalid_mhz();
     test_tones_wide_places();
+    static const int mhz[] = { 10, 20, 40 };
+    for (int m = 0; m < 3; m++) {
+        test_comb_goes_on_from_5m(mhz[m]);
+        test_pilot_signs(mhz[m]);
+        test_data_signs(mhz[m]);
+    }
     test_marks_10m();
     test_marks_20m();
     test_interleaver_perm();

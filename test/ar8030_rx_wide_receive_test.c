@@ -146,22 +146,30 @@ static void test_receive_invalid_mhz(void) {
         assert(ar8030_receive_wide(bad[i], x, 64, 0, 0, 0, &b) == -1);
 }
 
-static void test_receive_buffer_too_short(void) {
+/* A burst takes 27 symbols: with one sample less there is none, and nothing outside is read (exact blocks, ASan). */
+static void test_receive_buffer_edges(void) {
     enum { LEN = LEAD + 27 * 2176 + 400 };
     static ar8030_cf x[LEN];
     static ar8030_burst_wide b;
     static uint8_t sent[2][AR8030_BYTES_WIDE];
     static const int mhz_tab[] = { 10, 20, 40 };
     for (size_t m = 0; m < sizeof mhz_tab / sizeof mhz_tab[0]; m++) {
-        const int mhz = mhz_tab[m];
-        const int at = LEAD + 60, reach = 200;
-        const int need = burst_need(mhz);
+        const int mhz = mhz_tab[m], need = burst_need(mhz);
         synthesize(mhz, 8, 26.0, -0.4, x, LEN, LEAD, sent);
-        memset(&b, 0, sizeof b);
-        assert(ar8030_receive_wide(mhz, x, LEN, at, reach, 0, &b) == 0);
-        memset(&b, 0, sizeof b);
-        assert(ar8030_receive_wide(mhz, x, at - reach + need - 1, at, reach, 0, &b) == -1);
-        assert(ar8030_receive_wide(mhz, x, 0, 0, 0, 0, &b) == -1);
+        ar8030_cf *exact = malloc((size_t)need * sizeof *exact);
+        assert(exact);
+        memcpy(exact, x + LEAD, (size_t)need * sizeof *exact);
+        assert(ar8030_receive_wide(mhz, exact, need, 0, 0, 0, &b) == 0 && b.at == 0 && b.mcs == 8);
+        assert(ar8030_receive_wide(mhz, exact, need, 0, 200, 0, &b) == 0 && b.at == 0); /* what lies before the block or does not fit is left out */
+        assert(ar8030_receive_wide(mhz, exact, need - 1, 0, 0, 0, &b) == -1);
+        assert(ar8030_receive_wide(mhz, exact, need - 1, 0, 200, 0, &b) == -1);
+        assert(ar8030_receive_wide(mhz, exact, need, 1, 0, 0, &b) == -1);
+        assert(ar8030_receive_wide(mhz, exact, need, -201, 200, 0, &b) == -1);
+        assert(ar8030_receive_wide(mhz, exact, 0, 0, 0, 0, &b) == -1);
+        /* A burst that began before the block: symbol 0 is not in reach, and nothing before the block is read */
+        memcpy(exact, x + LEAD + 300, (size_t)need * sizeof *exact);
+        assert(ar8030_receive_wide(mhz, exact, need, 0, 6000, 0, &b) == -1);
+        free(exact);
     }
 }
 
@@ -199,45 +207,25 @@ static void test_receive_reach_and_coherence(void) {
     assert(ar8030_receive_wide(20, x, LEN, LEAD, 200, 0, &b) == -1);
 }
 
-static void test_pair_passes_default(void) {
-    enum { LEN = LEAD + 27 * 2176 + 400 };
+/* ar8030_rx_wide.h: at most `pair_passes` for a pair, 0: 6. A pair with a word that stays wrong takes all it may, so on a burst with
+ * such words the most passes of a pair are the limit itself. That this seed at 11 dB gives such a burst is a pin. */
+static void test_pair_passes(void) {
+    enum { LEN = LEAD + 27 * 1088 + 400, MOST = 8 };
     static ar8030_cf x[LEN];
-    static ar8030_burst_wide b1, b6;
+    static ar8030_burst_wide b[MOST + 1];
     static uint8_t sent[2][AR8030_BYTES_WIDE];
-    static uint32_t map[AR8030_WORDS_WIDE * L];
-    const int k = L - ar8030_ldpc_checks(AR8030_LDPC_R34), words = ar8030_interleaver_wide(10, 8, map);
-    const size_t nbytes = (size_t)(words * k / 8);
     g_seed = 0xa341316cu;
-    synthesize(10, 8, 17.0, -0.4, x, LEN, LEAD, sent);
-    {
-        const int sym = sym_len(10);
-        for (int i = LEAD + 12 * sym; i < LEAD + 13 * sym; i++) {
-            x[i].re *= 0.12f;
-            x[i].im *= 0.12f;
+    synthesize(10, 8, 11.0, -0.4, x, LEN, LEAD, sent);
+    for (int limit = 0; limit <= MOST; limit++) {
+        assert(ar8030_receive_wide(10, x, LEN, LEAD + 60, 200, limit, &b[limit]) == 0 && b[limit].mcs == 8 && b[limit].words == 16);
+        int most = 0;
+        for (int h = 0; h < 2; h++) {
+            for (int p = 0; p < b[limit].words / 2; p++) most = b[limit].passes[h][p] > most ? b[limit].passes[h][p] : most;
         }
+        assert(most == (limit ? limit : 6));
     }
-    static ar8030_burst_wide b0;
-    memset(&b0, 0, sizeof b0);
-    memset(&b1, 0, sizeof b1);
-    memset(&b6, 0, sizeof b6);
-    assert(ar8030_receive_wide(10, x, LEN, LEAD + 60, 200, 1, &b1) == 0);
-    assert(ar8030_receive_wide(10, x, LEN, LEAD + 60, 200, 6, &b6) == 0);
-    assert(b1.mcs == 8 && b6.mcs == 8);
-    int pass1 = 0, pass6 = 0, fail1 = 0, fail6 = 0;
-    for (int h = 0; h < 2; h++) {
-        for (int w = 0; w < words / 2; w++) {
-            pass1 += b1.passes[h][w];
-            pass6 += b6.passes[h][w];
-        }
-        for (int w = 0; w < words; w++) {
-            fail1 += b1.fails[h][w];
-            fail6 += b6.fails[h][w];
-        }
-    }
-    assert(pass6 > pass1 || fail1 > fail6 || memcmp(b1.data[0], b6.data[0], nbytes) != 0 || memcmp(b1.data[1], b6.data[1], nbytes) != 0);
-    /* 0 answers on this burst as 6 does, and not as 1 does. It does not tell 6 from 5. */
-    assert(ar8030_receive_wide(10, x, LEN, LEAD + 60, 200, 0, &b0) == 0);
-    assert(memcmp(b0.passes, b6.passes, sizeof b0.passes) == 0 && memcmp(b0.fails, b6.fails, sizeof b0.fails) == 0);
+    assert(memcmp(b[0].passes, b[6].passes, sizeof b[0].passes) == 0 && memcmp(b[0].fails, b[6].fails, sizeof b[0].fails) == 0);
+    assert(memcmp(b[0].data, b[6].data, sizeof b[0].data) == 0);
 }
 
 static void test_mhz_switch_clears_tables(void) {
@@ -253,16 +241,28 @@ static void test_mhz_switch_clears_tables(void) {
     assert(ar8030_receive_wide(20, x, LEN, LEAD + 60, 200, 0, &b) == 0 && b.mcs == 10);
 }
 
-static void test_carrier_wrap_search(void) {
+/* The prefixes tell the carrier only to a whole tone: at a half they may say either side of it. The search for the whole tone goes 2 either way,
+ * so 2.5 tones are the most (a pin of the code: the header names no limit), and further off there is no burst rather than a wrong one. */
+static void test_carrier(void) {
     enum { LEN = LEAD + 27 * 2176 + 400 };
     static ar8030_cf x[LEN];
     static ar8030_burst_wide b;
-    for (int k = -3; k <= 3; k++) {
-        const double carrier = (double)k * 0.37 + 0.05;
-        static uint8_t sent[2][AR8030_BYTES_WIDE];
-        synthesize(10, 8, 27.0, carrier, x, LEN, LEAD, sent);
-        assert(ar8030_receive_wide(10, x, LEN, LEAD + 60, 200, 0, &b) == 0);
-        assert(fabsf(b.carrier - (float)carrier) < 0.05f);
+    static uint8_t sent[2][AR8030_BYTES_WIDE];
+    static const double good[] = { 0.0, 0.3, 0.5, 0.8, 1.16, 1.5, 1.9, 2.0, 2.4 }, bad[] = { 2.7, 3.0, 3.5, 5.2 };
+    for (int mhz = 10; mhz <= 40; mhz *= 2) {
+        for (int side = -1; side <= 1; side += 2) {
+            for (size_t i = 0; i < sizeof good / sizeof good[0]; i++) {
+                const double carrier = side * good[i];
+                synthesize(mhz, 8, 27.0, carrier, x, LEN, LEAD, sent);
+                assert(ar8030_receive_wide(mhz, x, LEN, LEAD + 60, 200, 0, &b) == 0);
+                assert(b.mcs == 8 && fabs(b.carrier - carrier) < 0.05);
+                assert(memcmp(b.data, sent, sizeof sent) == 0);
+            }
+            for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+                synthesize(mhz, 8, 27.0, side * bad[i], x, LEN, LEAD, sent);
+                assert(ar8030_receive_wide(mhz, x, LEN, LEAD + 60, 200, 0, &b) == -1);
+            }
+        }
     }
 }
 
@@ -287,51 +287,45 @@ static void run_burst(int mhz, int mcs, double snr) {
 }
 
 static void test_mcs_matrix(void) {
-    /* every rate at 10 and 20 MHz; at 40, MCS 3, 8 and 10 */
-    static const int m10[] = { 6, 8, 3, 5, 0, -1, 10 };
-    for (size_t i = 0; i < sizeof m10 / sizeof m10[0]; i++) run_burst(10, m10[i], m10[i] == -1 ? 30.0 : m10[i] <= 0 ? 28.0 : 22.0);
-    for (size_t i = 0; i < sizeof m10 / sizeof m10[0]; i++) run_burst(20, m10[i], 20.0);
-    static const int m40[] = { 3, 8, 10 };
-    for (size_t i = 0; i < sizeof m40 / sizeof m40[0]; i++) run_burst(40, m40[i], 22.0);
+    static const int every[] = { 6, 8, 3, 5, 0, -1, 10 };
+    for (size_t i = 0; i < sizeof every / sizeof every[0]; i++) run_burst(10, every[i], every[i] == -1 ? 30.0 : every[i] <= 0 ? 28.0 : 22.0);
+    for (size_t i = 0; i < sizeof every / sizeof every[0]; i++) run_burst(20, every[i], 20.0);
+    for (size_t i = 0; i < sizeof every / sizeof every[0]; i++) run_burst(40, every[i], 22.0);
 }
 
-/* Four symbols blanked: the burst is refused, or what comes out is not passed off as good. */
-static void test_lost_symbol_fails(void) {
+/* Four symbols of the first half blanked: its words cannot all come right and `fails` says which did not; the second half is untouched. */
+static void test_lost_symbols(void) {
     enum { LEN = LEAD + 27 * 2176 + 400 };
     static ar8030_cf x[LEN];
     static ar8030_burst_wide b;
-    static uint32_t map[AR8030_WORDS_WIDE * L];
-    const int mhz = 10, sym = sym_len(mhz);
-    const int k = L - ar8030_ldpc_checks(rate_for_mcs(6)), words = ar8030_interleaver_wide(mhz, 6, map);
-    const size_t nbytes = (size_t)(words * k / 8);
     static uint8_t sent[2][AR8030_BYTES_WIDE];
-    synthesize(mhz, 6, 15.0, 0.2, x, LEN, LEAD, sent);
-    assert(ar8030_receive_wide(mhz, x, LEN, LEAD + 60, 200, 0, &b) == 0);
-    const int o = b.at;
-    synthesize(mhz, 6, 15.0, 0.2, x, LEN, LEAD, sent);
-    for (int s = 8; s <= 11; s++)
-        for (int i = o + s * sym; i < o + (s + 1) * sym; i++) x[i] = (ar8030_cf){ 0.0f, 0.0f };
-    memset(&b, 0, sizeof b);
-    const int rc = ar8030_receive_wide(mhz, x, LEN, LEAD + 60, 200, 0, &b);
-    if (rc == 0) {
-        int bad = 0;
-        for (int h = 0; h < 2; h++)
-            for (int w = 0; w < words; w++) bad += b.fails[h][w] != 0;
-        const int mismatch = memcmp(b.data[0], sent[0], nbytes) != 0 || memcmp(b.data[1], sent[1], nbytes) != 0;
-        assert(bad > 0 || mismatch);
+    for (int mhz = 10; mhz <= 40; mhz *= 2) {
+        const int sym = sym_len(mhz), bytes = (L - ar8030_ldpc_checks(AR8030_LDPC_R12)) / 8;
+        synthesize(mhz, 6, 20.0, 0.2, x, LEN, LEAD, sent);
+        for (int i = LEAD + 8 * sym; i < LEAD + 12 * sym; i++) x[i] = (ar8030_cf){ 0.0f, 0.0f };
+        assert(ar8030_receive_wide(mhz, x, LEN, LEAD + 60, 200, 0, &b) == 0 && b.mcs == 6);
+        int wrong = 0;
+        for (int w = 0; w < b.words; w++) {
+            const int same = memcmp(b.data[0] + w * bytes, sent[0] + w * bytes, (size_t)bytes) == 0;
+            assert(b.fails[0][w] != 0 || same);
+            wrong += b.fails[0][w] != 0;
+            assert(b.fails[1][w] == 0);
+        }
+        assert(wrong > 0);
+        assert(memcmp(b.data[1], sent[1], (size_t)(b.words * bytes)) == 0);
     }
 }
 
 int main(void) {
     test_receive_invalid_mhz();
-    test_receive_buffer_too_short();
+    test_receive_buffer_edges();
     test_receive_no_sync();
     test_receive_reach_and_coherence();
-    test_pair_passes_default();
+    test_pair_passes();
     test_mhz_switch_clears_tables();
-    test_carrier_wrap_search();
+    test_carrier();
     test_mcs_matrix();
-    test_lost_symbol_fails();
+    test_lost_symbols();
     puts("ar8030_rx_wide_receive_test: ok");
     return 0;
 }
