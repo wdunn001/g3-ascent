@@ -124,6 +124,12 @@ static int locked(void) {
     return fpvos_run_file(p, sizeof p, TG_FPVOS_LOCK_FILE) == 0 && fpvos_lock_held(p);
 }
 
+static int noted_channel(void) {
+    char p[240];
+    assert(fpvos_run_file(p, sizeof p, TG_FPVOS_CHANNEL_FILE) == 0);
+    return fpvos_ch_file(p);
+}
+
 static pid_t start_session(const char *steps, int pair) {
     char p[240];
     snprintf(p, sizeof p, "%s/events", fpvos_run_root());
@@ -239,14 +245,37 @@ static void stock_restore_failure_surfaces(void) {
 }
 
 static void refused_start_surfaces_status(void) {
-    char fly[240];
-    assert(fpvos_run_file(fly, sizeof fly, TG_FPVOS_FLYING_FILE) == 0);
-    assert(close(open(fly, O_RDWR | O_CREAT | O_CLOEXEC, 0644)) == 0);
+    char root[] = "/tmp/fpvos_refused_XXXXXX", conf[280], open_ofdm[240], lock[240];
+    char saved_run[280] = "", saved_data[280] = "";
+    const char *old_run = getenv("TG_RUN_ROOT");
+    const char *old_data = getenv("TG_DATA_DIR");
+    if (old_run) snprintf(saved_run, sizeof saved_run, "%s", old_run);
+    if (old_data) snprintf(saved_data, sizeof saved_data, "%s", old_data);
+    assert(mkdtemp(root));
+    setenv("TG_RUN_ROOT", root, 1);
+    setenv("TG_DATA_DIR", root, 1);
+    snprintf(conf, sizeof conf, "%s/" TG_FPVOS_CONF_FILE, root);
+    FILE *cf = fopen(conf, "w");
+    assert(cf && fputs("channel=15\n", cf) >= 0 && fclose(cf) == 0);
+
+    snprintf(open_ofdm, sizeof open_ofdm, "%s/open_ofdm", root);
+    assert(mkdir(open_ofdm, 0755) == 0);
+    snprintf(lock, sizeof lock, "%s/%s", root, TG_FPVOS_OPEN_OFDM_LOCK);
+    const int fd = open(lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    assert(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0);
     g_stop = 0;
     assert(session_exit(start_session("S", 0)) == 1);
     status_has("Refused");
-    assert(unlink(fly) == 0);
     assert(strchr(events(), 'l') == NULL);
+    close(fd);
+
+    if (old_run) setenv("TG_RUN_ROOT", saved_run, 1);
+    else unsetenv("TG_RUN_ROOT");
+    if (old_data) setenv("TG_DATA_DIR", saved_data, 1);
+    else unsetenv("TG_DATA_DIR");
+
+    snprintf(conf, sizeof conf, "rm -rf '%s'", root);
+    assert(system(conf) == 0);
 }
 
 static void claim_while_running_refused(void) {
@@ -281,6 +310,7 @@ static void malformed_move_treated_as_lost(void) {
     g_stop = 0;
     const pid_t pid = start_session("B", 0);
     until_events("jlsjl");
+    assert(noted_channel() == 15);
     kill(pid, SIGTERM);
     assert(session_exit(pid) == 0);
 }

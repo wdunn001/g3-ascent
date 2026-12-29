@@ -97,9 +97,7 @@ int fpvos_radio_load(const s2_load_plan *plan, const volatile int *stop) {
         fprintf(stderr, "fpvos_view: cannot note that the radio is taken: %s\n", strerror(errno));
         return -1;
     }
-    const int loaded = s2_radio_load_volatile(plan, stop);
-    if (loaded != 0) (void)unlink(path);
-    return loaded;
+    return s2_radio_load_volatile(plan, stop);
 }
 
 int fpvos_radio_stock(void) {
