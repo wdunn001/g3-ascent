@@ -18,8 +18,11 @@
 
 /* How wide a picture of this size is at 1080 rows, 16:9 or 4:3; 0: it is not to be enlarged */
 static inline int fpvos_enlarge_width(int w, int h) {
-    if (h != 720 && h != 864) return 0;
-    return w * 9 == h * 16 ? FPVOS_ENLARGE_TO_W : w * 3 == h * 4 ? FPVOS_ENLARGE_TO_H * 4 / 3 : 0;
+    const int64_t w64 = w, h64 = h;
+    if (h64 != 720 && h64 != 864) return 0;
+    return w64 * 9 == h64 * 16 ? FPVOS_ENLARGE_TO_W
+         : w64 * 3 == h64 * 4 ? FPVOS_ENLARGE_TO_H * 4 / 3
+         : 0;
 }
 
 typedef struct {
