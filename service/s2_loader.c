@@ -645,8 +645,12 @@ static void bridge_drain(int fd, int ep_in, int wait_ms) {
     const uint64_t end = mono_us() + (uint64_t)wait_ms * 1000u;
     int any = 0;
     for (;;) {
-        if (usb_bulk(fd, ep_in, junk, (unsigned)sizeof junk, 20) >= 0) any = 1;
-        else if (any || mono_us() >= end) break;
+        if (usb_bulk(fd, ep_in, junk, (unsigned)sizeof junk, 20) >= 0)
+            any = 1;
+        else if (any || mono_us() >= end)
+            break;
+        else
+            usleep(20000); /* bulk IN timeout is 20 ms; mono_us must advance */
     }
 }
 
@@ -673,7 +677,11 @@ static int bridge_xfer_ex(uint32_t cmd, uint32_t a0, uint32_t a1,
                 while (sent < tx_len) {
                     unsigned chunk = (tx_len - sent > 4096u) ? 4096u : (unsigned)(tx_len - sent);
                     int k = usb_bulk(fd, ep_out, (const uint8_t *)tx_data + sent, chunk, 1500);
-                    if (k <= 0) { ok = 0; fail = FPVS_FAIL_DATA; break; }
+                    if (k <= 0 || (unsigned)k < chunk) {
+                        ok = 0;
+                        fail = FPVS_FAIL_DATA;
+                        break;
+                    }
                     sent += (size_t)k;
                 }
             }

@@ -8,8 +8,11 @@
 #undef NDEBUG
 #include <assert.h>
 #include <stdint.h>
+#include <signal.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "fpvos_burst.h"
 #include "s2_loader.h"
@@ -30,7 +33,11 @@ static void slot_pay(uint8_t slot[S2_FIQ_SLOT_BYTES], uint32_t pay) {
     wr_le32(slot + 28u, pay);
 }
 
+static void on_alarm(int sig) { (void)sig; _exit(124); }
+
 int main(void) {
+    signal(SIGALRM, on_alarm);
+    alarm(60);
     uint8_t src[S2_FIQ_SLOT_BYTES], dst[S2_FIQ_SLOT_BYTES];
 
     _Static_assert(S2_WIRE_WORDS_TLM + S2_WIRE_TLM_BYTES + 4u <= S2_WIRE_WORDS, "short usb slot tail fits");

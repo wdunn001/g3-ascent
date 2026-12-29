@@ -20,6 +20,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -92,6 +93,12 @@ static struct fpvs_req_sim g_req;
 static int g_have_req;
 static size_t g_wrshm_got;
 static uint8_t g_dev_shm[1u << 20];
+
+static size_t dev_shm_off(uint32_t addr) {
+    uint32_t rel = addr;
+    if (rel >= 0x61000000u) rel -= 0x61000000u;
+    return (size_t)(rel & ((uint32_t)(sizeof g_dev_shm) - 1u));
+}
 static uint32_t g_tune_words[11];
 static uint32_t g_post_cmd;
 static uint32_t g_post_a0;
@@ -132,13 +139,6 @@ static int handle_bulk_out(struct usbdevfs_bulktransfer *b) {
         errno = EIO;
         return -1;
     }
-    if (g_bulk_short_left > 0) {
-        g_bulk_short_left--;
-        const unsigned n = g_bulk_short_return;
-        if (n == 0u) return 0;
-        if (b->len > n) b->len = n;
-        return (int)b->len;
-    }
     const uint8_t *p = (const uint8_t *)b->data;
     if (b->len == (unsigned)sizeof g_req && g_have_req == 0) {
         memcpy(&g_req, p, sizeof g_req);
@@ -147,11 +147,16 @@ static int handle_bulk_out(struct usbdevfs_bulktransfer *b) {
         return (int)b->len;
     }
     if (g_have_req && g_req.cmd == FPVS_CMD_WRSHM && b->len > 0u) {
-        const uint32_t addr = g_req.a0;
-        const size_t off = g_wrshm_got;
-        if ((uint64_t)addr + off + b->len <= sizeof g_dev_shm) {
-            memcpy(g_dev_shm + addr + off, p, b->len);
+        if (g_bulk_short_left > 0) {
+            g_bulk_short_left--;
+            const unsigned n = g_bulk_short_return;
+            if (n == 0u) return 0;
+            if (b->len > n) b->len = n;
+            return (int)b->len;
         }
+        const size_t base = dev_shm_off(g_req.a0);
+        const size_t off = base + g_wrshm_got;
+        if (off + b->len <= sizeof g_dev_shm) memcpy(g_dev_shm + off, p, b->len);
         g_wrshm_got += b->len;
         return (int)b->len;
     }
@@ -186,8 +191,9 @@ static int handle_bulk_in(struct usbdevfs_bulktransfer *b) {
         const size_t rem = g_post_len - g_post_off;
         const size_t n = b->len < rem ? b->len : rem;
         uint8_t *dst = (uint8_t *)b->data;
-        if (g_post_cmd == FPVS_CMD_RDSHM && g_post_a0 + g_post_off + n <= sizeof g_dev_shm) {
-            memcpy(dst, g_dev_shm + g_post_a0 + g_post_off, n);
+        if (g_post_cmd == FPVS_CMD_RDSHM) {
+            const size_t base = dev_shm_off(g_post_a0) + g_post_off;
+            if (base + n <= sizeof g_dev_shm) memcpy(dst, g_dev_shm + base, n);
             if (g_rdshm_corrupt && n > 0u) dst[0] ^= 0xffu;
         } else if (g_post_cmd == FPVS_CMD_TUNE_5G) {
             memcpy(dst, (const uint8_t *)g_tune_words + g_post_off, n);
@@ -297,6 +303,17 @@ static void slot_set_pay_len(uint8_t slot[S2_FIQ_SLOT_BYTES], uint32_t pay) {
     wr_le32(slot + 28u, pay);
 }
 
+static void usb_sysfs_rm_dev(const char *dev) {
+    char path[96];
+    static const char *const k[] = { "idVendor", "idProduct", "busnum", "devnum" };
+    for (size_t i = 0; i < sizeof k / sizeof *k; i++) {
+        snprintf(path, sizeof path, "sys/%s/%s", dev, k[i]);
+        (void)remove(path);
+    }
+    snprintf(path, sizeof path, "sys/%s", dev);
+    (void)rmdir(path);
+}
+
 static void usb_sysfs_standalone_ap(void) {
     assert(mkdir("sys", 0755) == 0 || errno == EEXIST);
     assert(mkdir("sys/ap", 0755) == 0 || errno == EEXIST);
@@ -385,10 +402,16 @@ static void test_usb_duplicate_devices(void) {
     g_usb_node_opens = 0;
     assert(bridge_open(&ep_in, &ep_out) < 0);
     assert(g_usb_node_opens == 0);
+    assert(remove("sys/ap2/idVendor") == 0);
+    assert(remove("sys/ap2/idProduct") == 0);
+    assert(remove("sys/ap2/busnum") == 0);
+    assert(remove("sys/ap2/devnum") == 0);
+    assert(rmdir("sys/ap2") == 0);
 }
 
 static void test_bridge_open_errors(void) {
     int ep_in = 0, ep_out = 0;
+    usb_sysfs_rm_dev("ap");
     assert(mkdir("sys", 0755) == 0 || errno == EEXIST);
     assert(mkdir("sys/dji", 0755) == 0 || errno == EEXIST);
     FILE *f = fopen("sys/dji/idVendor", "w");
@@ -675,7 +698,11 @@ static void test_tx_info_and_burst_helpers(void) {
     assert(s2_bridge_tx_info(&info, 500) == 0);
 }
 
+static void on_alarm(int sig) { (void)sig; _exit(124); }
+
 int main(void) {
+    signal(SIGALRM, on_alarm);
+    alarm(180);
     char root[] = "/tmp/s2_loader_host_XXXXXX";
     assert(mkdtemp(root));
     assert(chdir(root) == 0);

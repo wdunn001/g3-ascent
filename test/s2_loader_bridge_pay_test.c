@@ -19,6 +19,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -34,9 +35,7 @@
 #define TG_PATH_USB_SYSFS "sys"
 #define TG_PATH_USB_NODES "nodes"
 
-#ifndef TG_CONTRACT_H
-#define TG_CONTRACT_H
-#endif
+#include "tg_contract.h"
 
 #define PROP_VALUE_MAX 92
 static int __system_property_set(const char *k, const char *v) { (void)k; (void)v; return -1; }
@@ -47,6 +46,12 @@ static struct { uint32_t magic, cmd, a0, a1; } g_req;
 static int g_have_req;
 static size_t g_wr_off;
 static uint8_t g_shm[1u << 20];
+
+static size_t dev_shm_off(uint32_t addr) {
+    uint32_t rel = addr;
+    if (rel >= 0x61000000u) rel -= 0x61000000u;
+    return (size_t)(rel & ((uint32_t)(sizeof g_shm) - 1u));
+}
 static uint32_t g_post_cmd, g_post_a0, g_post_len, g_post_off;
 static int g_rfc_status_word;
 static uint64_t g_mono_us;
@@ -64,7 +69,8 @@ static int test_open(const char *path, int flags, ...) {
     va_start(ap, flags);
     const int mode = (flags & O_CREAT) ? va_arg(ap, int) : 0;
     va_end(ap);
-    if (!strncmp(path, TG_PATH_USB_NODES "/", sizeof TG_PATH_USB_NODES)) return FAKE_USB_FD;
+    const size_t np = sizeof TG_PATH_USB_NODES;
+    if (!strncmp(path, TG_PATH_USB_NODES "/", np > 0 ? np : 1)) return FAKE_USB_FD;
     return mode ? real_open(path, flags, mode) : real_open(path, flags);
 }
 
@@ -89,7 +95,8 @@ static int bulk_out(struct usbdevfs_bulktransfer *b) {
         return 16;
     }
     if (g_have_req && g_req.cmd == FPVS_CMD_WRSHM && b->len > 0u) {
-        if (g_req.a0 + g_wr_off + b->len <= sizeof g_shm) memcpy(g_shm + g_req.a0 + g_wr_off, p, b->len);
+        const size_t off = dev_shm_off(g_req.a0) + g_wr_off;
+        if (off + b->len <= sizeof g_shm) memcpy(g_shm + off, p, b->len);
         g_wr_off += b->len;
     }
     return (int)b->len;
@@ -100,7 +107,10 @@ static int bulk_in(struct usbdevfs_bulktransfer *b) {
         const size_t rem = g_post_len - g_post_off;
         const size_t n = b->len < rem ? b->len : rem;
         uint8_t *o = (uint8_t *)b->data;
-        if (g_post_cmd == FPVS_CMD_RDSHM) memcpy(o, g_shm + g_post_a0 + g_post_off, n);
+        if (g_post_cmd == FPVS_CMD_RDSHM) {
+            const size_t off = dev_shm_off(g_post_a0) + g_post_off;
+            if (off + n <= sizeof g_shm) memcpy(o, g_shm + off, n);
+        }
         else if (g_post_cmd == FPVS_CMD_RFC_SPLICE) {
             uint32_t w[6] = { (uint32_t)g_rfc_status_word, 0, 0, 0, 0, 0 };
             memcpy(o, (const uint8_t *)w + g_post_off, n);
@@ -206,7 +216,11 @@ static void sim_zero(void) {
     g_rfc_status_word = 1;
 }
 
+static void on_alarm(int sig) { (void)sig; _exit(124); }
+
 int main(void) {
+    signal(SIGALRM, on_alarm);
+    alarm(120);
     char root[] = "/tmp/s2_bridge_pay_XXXXXX";
     assert(mkdtemp(root) && chdir(root) == 0);
     usb_ap();
