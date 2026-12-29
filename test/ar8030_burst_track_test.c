@@ -68,9 +68,10 @@ static int run_burst(const run_cfg *cfg, int m, int mcs, double snr_db, double c
     if (g_tab.m != m) CHECK(ar8030_burst_tables_make(&g_tab, m) == 0);
     CHECK(burst_test_make(&g_tab, mcs, 0, snr_db, carrier, loud, seed, x, sent) > LEAD);
     if (cfg->wipe_from >= 0) {
+        const int sym0 = LEAD + 8 + g_tab.fft / 32;
         for (int d = cfg->wipe_from; d < cfg->wipe_from + cfg->wipe_count && d < FPVOS_BURST_HALF; d++) {
             const int k = 3 + d;
-            memset(x + LEAD + k * g_tab.symbol, 0, (size_t)g_tab.symbol * sizeof(*x));
+            memset(x + sym0 + k * g_tab.symbol, 0, (size_t)g_tab.symbol * sizeof(*x));
         }
     }
     burst_test_turns(carrier / g_tab.fft, loud, w, g_tab.symbol, turns, dc);
@@ -98,7 +99,6 @@ static int run_burst(const run_cfg *cfg, int m, int mcs, double snr_db, double c
 static int run_moving(int m, int mcs, double echo, double snr_db, int gone, int follow) {
     static ar8030_ci16 x[LEN][2];
     static uint8_t sent[2 * WORDS][L];
-    CHECK(burst_test_moving(&g_tab, mcs, echo, snr_db, gone, 41u + (uint32_t)mcs, x, sent) > 0);
     const int32_t w[2][2] = { { 16384, 0 }, { 0, 0 } };
     ar8030_ci16 dc[2];
     uint32_t turns[FPVOS_BURST_TURN_WORDS], head[FPVOS_BURST_HEAD_WORDS];
@@ -107,6 +107,7 @@ static int run_moving(int m, int mcs, double echo, double snr_db, int gone, int 
     static uint8_t packed[PACKED];
     int wrong = 0;
     if (g_tab.m != m) CHECK(ar8030_burst_tables_make(&g_tab, m) == 0);
+    CHECK(burst_test_moving(&g_tab, mcs, echo, snr_db, gone, 41u + (uint32_t)mcs, x, sent) > 0);
     burst_test_turns(0.0, 300.0, w, g_tab.symbol, turns, dc);
     memset(&st, 0, sizeof st);
     st.follow = follow;
@@ -181,8 +182,9 @@ static void test_deep_fade_reacquire(void) {
             }
             cfg.wipe_from = 5;
             cfg.wipe_count = 2;
-            const int wrong = run_burst(&cfg, m, mcs, 32.0, 0.15 * m, 420.0, 60u + (uint32_t)mcs, x, sent);
-            printf("wiped symbols 5-6 m=%d MCS=%d: %d words wrong\n", m, mcs, wrong);
+            const double snr = 32.0, car = m >= 4 ? -22.0 : 1.2, loud = m >= 4 ? 500.0 : 400.0;
+            const int wrong = run_burst(&cfg, m, mcs, snr, car, loud, 60u + (uint32_t)mcs, x, sent);
+            printf("wiped symbols %d-%d m=%d MCS=%d: %d words wrong\n", cfg.wipe_from, cfg.wipe_from + cfg.wipe_count - 1, m, mcs, wrong);
             CHECK(wrong == 0);
         }
     }
@@ -220,7 +222,7 @@ static void test_pilot_sum_tracked_after_wipe(void) {
     const int32_t w[2][2] = { { 20000, 0 }, { 12000, -4000 } };
     CHECK(ar8030_burst_tables_make(&g_tab, 4) == 0);
     CHECK(burst_test_make(&g_tab, 8, 0, 30.0, -0.4, 450.0, 88u, x, sent) > 0);
-    memset(x + LEAD + 8 * g_tab.symbol, 0, (size_t)g_tab.symbol * sizeof(*x));
+    memset(x + LEAD + 8 + g_tab.fft / 32 + 8 * g_tab.symbol, 0, (size_t)g_tab.symbol * sizeof(*x));
     burst_test_turns(-0.4 / g_tab.fft, 450.0, w, g_tab.symbol, turns, dc);
     memset(&st, 0, sizeof st);
     st.follow = 1;
