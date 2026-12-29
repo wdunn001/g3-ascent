@@ -1,10 +1,9 @@
 /*
  * open8030_mac_wire_host_test.c — 0x58 MAC parse/encode, sequences, padding, errors.
  *
- * Descriptor packing, the state 0 -> slot 8 rule and the report's bit positions
- * are not specified in include/: the checks of them pin what the code does.
- * DEV uplink vector matches
- * test/open8030_mac_test.c / upstream wireless-protocol.md citation.
+ * The descriptor word, the report's fields, "state 0 always reports slot 8" and the DEV uplink
+ * vector are in the protocol document (see open8030_mac_test_common.h). Return codes are not:
+ * the checks of them pin what the codec does.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -35,10 +34,7 @@ static void test_mac_parse_bad_magic_and_reserved(void) {
     assert(open8030_mac_parse(b, sizeof b, &pkt) == -2);
 }
 
-/*
- * Builds packets with the descriptor layout the parser implements.
- * CRC-16 expectation comes from include/open8030_mac.h.
- */
+/* word = (length << 12) | (flags << 8) | port */
 static size_t ref_mac_wire_minimal(uint8_t *buf, size_t cap, uint8_t seq, uint8_t opaque) {
     assert(cap >= 8u);
     memset(buf, 0, 8u);
@@ -121,6 +117,18 @@ static void test_mac_independent_wire_builder_roundtrip(void) {
     assert(pkt.payloads[0].length == 3u);
     assert(memcmp(pkt.payloads[0].data, pay, 3) == 0);
     assert(pkt.wire_len == n1);
+}
+
+/* The document's example: 03 a3 00 00 is port 3, flags 3 and 10 bytes. */
+static void test_mac_documented_descriptor(void) {
+    uint8_t buf[22] = { OPEN8030_MAC_MAGIC, 0u, 0u, 0u, 0x31u, 0u, 0u, 1u, 0x03u, 0xa3u, 0x00u, 0x00u,
+                        1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u };
+    ref_wr_le16(buf + 2, ref_crc16_zero_bytes_2_3(buf, 12u));
+    open8030_mac_packet pkt;
+    assert(open8030_mac_parse(buf, sizeof buf, &pkt) == 0);
+    assert(pkt.payload_count == 1u && pkt.wire_len == sizeof buf);
+    assert(pkt.payloads[0].port == 3u && pkt.payloads[0].flags == 3u && pkt.payloads[0].length == 10u);
+    assert(pkt.payloads[0].data == buf + 12);
 }
 
 static void test_mac_parse_descriptor_count_and_header_len(void) {
@@ -377,6 +385,7 @@ int main(void) {
     test_mac_parse_null_and_short();
     test_mac_parse_bad_magic_and_reserved();
     test_mac_parse_descriptor_count_and_header_len();
+    test_mac_documented_descriptor();
     test_mac_independent_wire_builder_roundtrip();
     test_mac_parse_crc_outband_payload_errors();
     test_mac_outband_padding_and_zero_len_payload();

@@ -1,5 +1,5 @@
 /*
- * open8030_mac_crc_host_test.c — CRC-16 checks and CRC-8 pins.
+ * open8030_mac_crc_host_test.c — CRC-16 and lookup checksum.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -39,25 +39,31 @@ static void test_crc16_zero_2_3_via_mac_parse(void) {
     assert(pkt.seq == 3u && pkt.opaque == 4u);
 }
 
-/*
- * All-zero 7-byte PHY control checksum 0x1e — same expectation as
- * test/open8030_mac_test.c (cited upstream wireless-protocol.md).
- */
-static void test_crc8_phy_all_zero_documented_vector(void) {
-    static const uint8_t k_zero[7] = { 0 };
-    assert(open8030_phy_ctrl_check(k_zero) == 0x1eu);
+static void test_crc8_step_matches_document(void) {
+    for (unsigned x = 0u; x < 256u; x++) assert(open8030_crc8_step((uint8_t)x) == k_doc_crc8[x]);
 }
 
-static void test_crc8_compact_roundtrip_and_bad_checksum(void) {
-    /* Pin of current behaviour: the checksum byte was derived from this codec. */
-    uint8_t compact[6] = { 0x26u, 0x07u, 0xabu, 0x06u, 0x55u, 0x01u };
+static void test_crc8_update_carries_the_accumulator(void) {
+    uint8_t buf[40];
+    for (size_t i = 0; i < sizeof buf; i++) buf[i] = (uint8_t)(i * 73u + 5u);
+    for (size_t cut = 0; cut <= sizeof buf; cut++) {
+        const uint8_t acc = open8030_crc8_update(0u, buf, cut);
+        assert(acc == ref_crc8(0u, buf, cut));
+        assert(open8030_crc8_update(acc, buf + cut, sizeof buf - cut) == ref_crc8(0u, buf, sizeof buf));
+    }
+}
 
-    open8030_ap_compact_ctrl cc;
-    assert(open8030_parse_ap_compact(compact, sizeof compact, &cc) == 0);
-    assert(cc.seq == 0x07u && cc.token == 0xabu);
+/* Bytes 1 to 6, byte 6 with 0xf0 set; the document gives 0x1e for an all-zero message. */
+static void test_phy_ctrl_check(void) {
+    static const uint8_t k_zero[7] = { 0 };
+    assert(open8030_phy_ctrl_check(k_zero) == 0x1eu);
 
-    compact[0] ^= 1u;
-    assert(open8030_parse_ap_compact(compact, sizeof compact, &cc) == -2);
+    /* 0x0e: worked out by a script from the document's rule. Without the 0xf0 it would be 0x10. */
+    uint8_t msg[7] = { 0u, 0x21u, 0x03u, 0x11u, 0x22u, 0x33u, 0x04u };
+    assert(open8030_phy_ctrl_check(msg) == 0x0eu);
+    msg[0] = 0xffu; /* the check itself is not part of it */
+    msg[6] = 0xf4u;
+    assert(open8030_phy_ctrl_check(msg) == 0x0eu);
 }
 
 static void test_crc8_empty_update_is_identity(void) {
@@ -70,8 +76,9 @@ int main(void) {
     test_crc16_xmodem_check_vector();
     test_crc16_matches_independent_reference_randomized();
     test_crc16_zero_2_3_via_mac_parse();
-    test_crc8_phy_all_zero_documented_vector();
-    test_crc8_compact_roundtrip_and_bad_checksum();
+    test_crc8_step_matches_document();
+    test_crc8_update_carries_the_accumulator();
+    test_phy_ctrl_check();
     test_crc8_empty_update_is_identity();
     printf("open8030_mac_crc_host_test: all tests passed\n");
     return 0;
