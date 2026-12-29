@@ -61,9 +61,15 @@ static const char *claim_holder(pid_t *holder) {
     assert(pipe(p) == 0);
     const pid_t pid = fork();
     if (pid == 0) {
+        close(p[0]);
         const char *w = "";
         const int r = fpvos_radio_claim(&w);
-        if (r != 0) (void)!write(p[1], w, strlen(w));
+        if (r != 0) {
+            (void)!write(p[1], w, strlen(w));
+            close(p[1]);
+            _exit(1);
+        }
+        close(p[1]); /* parent read() must not wait on pause() */
         pause();
         _exit(0);
     }

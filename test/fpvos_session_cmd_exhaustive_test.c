@@ -128,7 +128,6 @@ static pid_t start_session(const char *steps, int pair) {
     char p[240];
     snprintf(p, sizeof p, "%s/events", fpvos_run_root());
     unlink(p);
-    unsetenv("TEST_STOCK_FAIL");
     setenv("TEST_STEPS", steps, 1);
     const pid_t pid = fork();
     if (pid == 0) {
@@ -209,6 +208,7 @@ static void crash_restart_then_supervisor_stock(void) {
 }
 
 static void four_failures_give_up_and_stock(void) {
+    unsetenv("TEST_STOCK_FAIL");
     g_stop = 0;
     assert(session_exit(start_session("TTTT", 0)) == 1);
     assert(!strcmp(events(), "jlsjlsjlsjls"));
@@ -339,6 +339,9 @@ int main(int argc, char **argv) {
     signal(SIGTERM, on_signal);
     if (argc > 1 && !strcmp(argv[1], "join")) {
         assert(!strcmp(argv[2], "--session"));
+        unsetenv("TEST_BIND");
+        for (int i = 3; argv[i]; i++)
+            if (!strcmp(argv[i], "--bind")) setenv("TEST_BIND", "1", 1);
         return receiver();
     }
 
