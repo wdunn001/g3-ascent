@@ -112,6 +112,17 @@ static void test_path_too_long(void) {
     assert_balanced();
 }
 
+static void test_no_run_root(void) {
+    fpvos_osd_link l;
+    memset(&l, 0xA5, sizeof l);
+    assert(fpvos_osd_link_open(&l, NULL) == -1);
+    assert_inert(&l);
+    fpvos_osd_link_close(&l);
+    assert_balanced();
+    fpvos_osd_link_close(&l);
+    assert_balanced();
+}
+
 static void test_socket_fails(void) {
     static const int errs[] = { EMFILE, ENFILE, ENOBUFS, ENOMEM, EACCES };
     osd_link_fixture f;
@@ -168,6 +179,7 @@ static void test_repeated_close(void) {
 int main(void) {
     osd_test_arm_deadline();
     test_path_too_long();
+    test_no_run_root();
     test_socket_fails();
     test_repeated_close();
     printf("fpvos_osd_link_close_guard_test: ok\n");

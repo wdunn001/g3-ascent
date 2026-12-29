@@ -28,23 +28,25 @@ static void osd_link_reset(fpvos_osd_link *l) {
     l->fd = -1;
 }
 
+/* Every failed open ends here: the mutex goes now, as the other calls do nothing without a socket */
+static int open_failed(fpvos_osd_link *l) {
+    pthread_mutex_destroy(&l->mu);
+    osd_link_reset(l);
+    return -1;
+}
+
 int fpvos_osd_link_open(fpvos_osd_link *l, const char *run_root) {
     osd_link_reset(l);
+    pthread_mutex_init(&l->mu, NULL);
     l->to.sun_family = AF_UNIX;
     if (!run_root)
-        return -1;
+        return open_failed(l);
     const int n = snprintf(l->to.sun_path, sizeof l->to.sun_path, "%s/fpvos/" TG_OSD_UI_SOCKET_FILE, run_root);
-    if (n <= 0 || (size_t)n >= sizeof l->to.sun_path) {
-        l->fd = -1;
-        return -1;
-    }
-    pthread_mutex_init(&l->mu, NULL);
+    if (n <= 0 || (size_t)n >= sizeof l->to.sun_path)
+        return open_failed(l);
     l->fd = socket(AF_UNIX, SOCK_DGRAM, 0);
-    if (l->fd < 0) {
-        pthread_mutex_destroy(&l->mu);
-        osd_link_reset(l);
-        return -1;
-    }
+    if (l->fd < 0)
+        return open_failed(l);
     (void)fcntl(l->fd, F_SETFD, FD_CLOEXEC);
     const int room = 4 * (int)sizeof(fpvos_osd_msg); /* macOS (host test) allows 2 KB otherwise */
     (void)setsockopt(l->fd, SOL_SOCKET, SO_SNDBUF, &room, sizeof room);
