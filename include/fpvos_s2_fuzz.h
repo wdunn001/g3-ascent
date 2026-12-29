@@ -32,6 +32,10 @@ struct s2_fuzz_usb_hit {
     unsigned xfer_zlp;
     unsigned xfer_status;
     unsigned stream_slots;
+    unsigned stream_duplex;
+    unsigned tune_ipc_diag;
+    unsigned dsp_report;
+    unsigned burst_check;
 };
 
 #ifdef FPVOS_S2_FUZZ_USB

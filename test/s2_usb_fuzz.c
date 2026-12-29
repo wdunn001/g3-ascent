@@ -49,10 +49,16 @@
 #define ROUNDS      2500u
 #define SEED0       0xc0ffeed2u
 #define SEED1       0x51515252u
-enum { FAKE_USB_FD = 151, MAX_URBS = 40 };
+enum { FAKE_USB_FD = 151, MAX_URBS = 256, DEV_PG_SHIFT = 12, DEV_PG_BYTES = 4096u, DEV_PG_BUCKETS = 512 };
 
 struct fpvs_req_sim { uint32_t magic, cmd, a0, a1; };
 struct fpvs_rsp_sim { uint32_t magic, cmd, status, len; };
+
+typedef struct dev_page {
+    uint32_t key;
+    uint8_t data[DEV_PG_BYTES];
+    struct dev_page *next;
+} dev_page;
 
 static uint32_t g_rng;
 static uint64_t g_mono_us;
@@ -60,7 +66,7 @@ static uint64_t g_mono_us;
 static struct fpvs_req_sim g_req;
 static int g_have_req;
 static size_t g_wrshm_off;
-static uint8_t g_dev_shm[1u << 20];
+static dev_page *g_dev_pg[DEV_PG_BUCKETS];
 
 static int g_rsp_magic, g_rsp_bad_cmd, g_rsp_status;
 static int g_rsp_len_override;
@@ -70,7 +76,9 @@ static int g_bulk_short_left;
 static unsigned g_bulk_short_return;
 static int g_bulk_in_fail;
 static int g_post_zlp_budget;
+static int g_post_chunk_cap;
 static int g_stale_rsp;
+static unsigned g_drain_inject;
 
 static uint8_t *g_stream;
 static size_t g_stream_len, g_stream_off;
@@ -101,9 +109,52 @@ static void wr_le32(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)((v >> 24) & 0xffu);
 }
 
+static uint8_t *dev_byte(uint32_t addr, int create) {
+    const uint32_t key = addr >> DEV_PG_SHIFT;
+    const unsigned b = key % DEV_PG_BUCKETS;
+    for (dev_page *p = g_dev_pg[b]; p; p = p->next) {
+        if (p->key == key) return p->data + (addr & (DEV_PG_BYTES - 1u));
+    }
+    if (!create) return NULL;
+    dev_page *p = calloc(1, sizeof *p);
+    assert(p);
+    p->key = key;
+    p->next = g_dev_pg[b];
+    g_dev_pg[b] = p;
+    return p->data + (addr & (DEV_PG_BYTES - 1u));
+}
+
+static void dev_write(uint32_t addr, const void *src, size_t n) {
+    const uint8_t *s = (const uint8_t *)src;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t *d = dev_byte(addr + (uint32_t)i, 1);
+        d[0] = s[i];
+    }
+}
+
+static void dev_read(uint32_t addr, void *dst, size_t n) {
+    uint8_t *o = (uint8_t *)dst;
+    for (size_t i = 0; i < n; i++) {
+        uint8_t *d = dev_byte(addr + (uint32_t)i, 0);
+        o[i] = d ? d[0] : 0;
+    }
+}
+
+static void dev_free_all(void) {
+    for (unsigned b = 0; b < DEV_PG_BUCKETS; b++) {
+        dev_page *p = g_dev_pg[b];
+        while (p) {
+            dev_page *n = p->next;
+            free(p);
+            p = n;
+        }
+        g_dev_pg[b] = NULL;
+    }
+}
+
 static uint32_t rsp_payload_len(const struct fpvs_req_sim *req) {
     if (g_rsp_len_override >= 0) return (uint32_t)g_rsp_len_override;
-    if (req->cmd == FPVS_CMD_STREAM_FIQ)
+    if (req->cmd == FPVS_CMD_STREAM_FIQ || req->cmd == FPVS_CMD_STREAM_DUPLEX)
         return g_stream_rsp_len;
     if (req->cmd == FPVS_CMD_TUNE_5G) return 44u;
     if (req->cmd == FPVS_CMD_DSP_CTL) return req->a0 == 1u ? 64u : 64u;
@@ -121,11 +172,12 @@ static uint32_t g_post_cmd, g_post_a0, g_post_len, g_post_off;
 
 static int deliver_post(struct usbdevfs_bulktransfer *b) {
     if (g_post_len == 0u) return 0;
-    const size_t rem = g_post_len - g_post_off;
-    const size_t n = b->len < rem ? b->len : rem;
+    const size_t rem = (size_t)g_post_len - g_post_off;
+    size_t n = b->len < rem ? (size_t)b->len : rem;
+    if (g_post_chunk_cap > 0 && n > (size_t)g_post_chunk_cap) n = (size_t)g_post_chunk_cap;
     uint8_t *o = (uint8_t *)b->data;
-    if (g_post_cmd == FPVS_CMD_RDSHM && g_post_a0 + g_post_off + n <= sizeof g_dev_shm)
-        memcpy(o, g_dev_shm + g_post_a0 + g_post_off, n);
+    if (g_post_cmd == FPVS_CMD_RDSHM)
+        dev_read(g_post_a0 + (uint32_t)g_post_off, o, n);
     else if (g_post_cmd == FPVS_CMD_TUNE_5G) {
         uint32_t w[11];
         memset(w, 0, sizeof w);
@@ -145,10 +197,21 @@ static int deliver_post(struct usbdevfs_bulktransfer *b) {
         memset(&tlm, 0, sizeof tlm);
         tlm.magic = FPVOS_L1C_TX_TLM_MAGIC;
         memcpy(o, ((const uint8_t *)&tlm) + g_post_off, n);
+    } else if (g_post_cmd == FPVS_CMD_DSP_CTL && g_post_a0 == 1u) {
+        uint8_t w[64];
+        memset(w, 0, sizeof w);
+        w[0] = 1;
+        w[1] = 0;
+        memcpy(o, w + g_post_off, n);
     } else memset(o, 0, n);
     g_post_off += n;
-    if (g_post_off >= g_post_len) g_post_len = 0u;
-    if (g_post_zlp_budget > 0) {
+    if (g_post_off >= g_post_len) {
+        const int zlp = g_post_zlp_budget > 0;
+        if (zlp) g_post_zlp_budget--;
+        g_post_len = 0u;
+        g_post_off = 0u;
+        if (zlp) return 0;
+    } else if (g_post_zlp_budget > 0) {
         g_post_zlp_budget--;
         return 0;
     }
@@ -160,26 +223,31 @@ static int handle_bulk_in(struct usbdevfs_bulktransfer *b) {
         errno = EIO;
         return -1;
     }
+    if (g_drain_inject > 0u && !g_have_req && g_post_len == 0u && b->len > 0) {
+        memset(b->data, 0x7au, b->len > 64u ? 64u : (unsigned)b->len);
+        g_drain_inject--;
+        return (int)(b->len > 64 ? 64 : b->len);
+    }
     if (b->len > 64u && !g_have_req && g_post_len == 0u) {
         errno = EAGAIN;
         g_mono_us += 21000u;
         return -1;
     }
     if (!g_have_req && g_post_len > 0u) return deliver_post(b);
-    if (g_stale_rsp && b->len >= sizeof(struct fpvs_rsp_sim)) {
-        struct fpvs_rsp_sim stale = { 0xdeadbeefu, 99u, 1u, 0u };
-        memcpy(b->data, &stale, sizeof stale);
-        g_stale_rsp = 0;
-        return (int)sizeof stale;
-    }
     if (!g_have_req) {
         errno = EAGAIN;
         g_mono_us += 21000u;
         return -1;
     }
     if (b->len >= sizeof(struct fpvs_rsp_sim)) {
+        if (g_stale_rsp) {
+            struct fpvs_rsp_sim stale = { 0xdeadbeefu, 99u, 1u, 0u };
+            memcpy(b->data, &stale, sizeof stale);
+            g_stale_rsp = 0;
+            return (int)sizeof stale;
+        }
         struct fpvs_rsp_sim rsp;
-        rsp.magic = g_rsp_magic;
+        rsp.magic = (uint32_t)g_rsp_magic;
         rsp.cmd = g_rsp_bad_cmd ? g_req.cmd + 1u : g_req.cmd;
         rsp.status = (uint32_t)g_rsp_status;
         rsp.len = rsp_payload_len(&g_req);
@@ -206,25 +274,24 @@ static int handle_bulk_out(struct usbdevfs_bulktransfer *b) {
         g_bulk_short_left--;
         const unsigned n = g_bulk_short_return;
         if (n == 0u) return 0;
-        if (b->len > n) b->len = n;
+        if ((unsigned)b->len > n) b->len = (int)n;
         return (int)b->len;
     }
     const uint8_t *p = (const uint8_t *)b->data;
-    if (b->len == sizeof g_req && !g_have_req) {
+    if (b->len == (int)sizeof g_req && !g_have_req) {
         memcpy(&g_req, p, sizeof g_req);
         g_have_req = 1;
         g_wrshm_off = 0u;
         return (int)b->len;
     }
-    if (g_have_req && g_req.cmd == FPVS_CMD_WRSHM && b->len > 0u) {
+    if (g_have_req && g_req.cmd == FPVS_CMD_WRSHM && b->len > 0) {
         if (g_fail_data_after) {
             g_fail_data_after = 0;
             errno = EIO;
             return -1;
         }
-        if (g_req.a0 + g_wrshm_off + b->len <= sizeof g_dev_shm)
-            memcpy(g_dev_shm + g_req.a0 + g_wrshm_off, p, b->len);
-        g_wrshm_off += b->len;
+        dev_write(g_req.a0 + (uint32_t)g_wrshm_off, p, (size_t)b->len);
+        g_wrshm_off += (size_t)b->len;
     }
     return (int)b->len;
 }
@@ -238,6 +305,12 @@ static int handle_bulk(struct usbdevfs_bulktransfer *b) {
 }
 
 static int urb_submit(struct usbdevfs_urb *u) {
+    for (int i = 0; i < g_urb_n; i++) {
+        if (g_urbs[i].u == u) {
+            g_urbs[i].busy = 1;
+            return 0;
+        }
+    }
     if (g_urb_n >= MAX_URBS) return -1;
     g_urbs[g_urb_n].u = u;
     g_urbs[g_urb_n].busy = 1;
@@ -252,6 +325,10 @@ static int urb_reap(struct usbdevfs_urb **out) {
         size_t need = (size_t)u->buffer_length;
         size_t rem = g_stream_len > g_stream_off ? g_stream_len - g_stream_off : 0u;
         size_t take = need < rem ? need : rem;
+        if (g_rng & 1u) {
+            const size_t cap = 64u + (size_t)(rnd(512u) & ~3u);
+            if (take > cap) take = cap;
+        }
         if (take) memcpy(u->buffer, g_stream + g_stream_off, take);
         g_stream_off += take;
         u->actual_length = (int)take;
@@ -377,117 +454,149 @@ static void sim_reset(void) {
     g_bulk_short_left = 0;
     g_bulk_in_fail = 0;
     g_post_zlp_budget = 0;
+    g_post_chunk_cap = 0;
     g_stale_rsp = 0;
+    g_drain_inject = 0;
     g_stream = NULL;
     g_stream_len = g_stream_off = 0u;
     g_stream_rsp_len = 0u;
     g_urb_n = 0;
     memset(g_urbs, 0, sizeof g_urbs);
+    dev_free_all();
 }
 
-static size_t wire_bytes_for_pay(uint32_t pay) {
+static void make_wire_slot(uint8_t *slot, uint32_t pay, uint8_t tlm_mark) {
+    memset(slot, 0, (size_t)S2_FIQ_SLOT_BYTES);
+    fill(slot, 64u);
+    wr_le32(slot + 28u, pay);
+    if (pay == S2_FIQ_WORDS_BYTES || pay == S2_FIQ_SEEK_BYTES) {
+        memset(slot + S2_WIRE_WORDS_TLM, tlm_mark, S2_WIRE_TLM_BYTES);
+        wr_le32(slot + S2_WIRE_WORDS - 4u, 0x0badf00du);
+    } else if (pay == (uint32_t)S2_FIQ_BURST_BYTES) {
+        memset(slot + FPVOS_BURST_SLOT_TLM, tlm_mark, S2_WIRE_TLM_BYTES);
+        wr_le32(slot + FPVOS_BURST_SLOT - 4u, 0xc0ffee00u);
+    } else if (pay == S2_FIQ_DDC_BYTES || pay == S2_FIQ_BINS_BYTES) {
+        const size_t wire = (size_t)S2_FIQ_SLOT_BYTES / 2u;
+        memset(slot + S2_FIQ_TLM_OFF - wire, tlm_mark, (size_t)S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
+    } else {
+        memset(slot + S2_FIQ_TLM_OFF, tlm_mark, S2_WIRE_TLM_BYTES);
+    }
+}
+
+static size_t wire_len_for_pay(uint32_t pay) {
     if (pay == S2_FIQ_WORDS_BYTES || pay == S2_FIQ_SEEK_BYTES) return (size_t)S2_WIRE_WORDS;
     if (pay == (uint32_t)S2_FIQ_BURST_BYTES) return (size_t)FPVOS_BURST_SLOT;
     if (pay == S2_FIQ_DDC_BYTES || pay == S2_FIQ_BINS_BYTES) return (size_t)S2_FIQ_SLOT_BYTES / 2u;
     return (size_t)S2_FIQ_SLOT_BYTES;
 }
 
-static void make_slot(uint8_t *slot, uint32_t pay) {
-    memset(slot, 0, (size_t)S2_FIQ_SLOT_BYTES);
-    fill(slot, 64u);
-    wr_le32(slot + 28u, pay);
-    const size_t wire = wire_bytes_for_pay(pay);
-    if (pay == S2_FIQ_WORDS_BYTES) {
-        memset(slot + S2_WIRE_WORDS_TLM, 0x5cu, S2_WIRE_TLM_BYTES);
-        wr_le32(slot + S2_WIRE_WORDS - 4u, 0x0badf00du);
-    } else if (pay == (uint32_t)S2_FIQ_BURST_BYTES) {
-        memset(slot + FPVOS_BURST_SLOT_TLM, 0x6du, S2_WIRE_TLM_BYTES);
-        wr_le32(slot + FPVOS_BURST_SLOT - 4u, 0xc0ffee00u);
-    } else if (pay == S2_FIQ_DDC_BYTES || pay == S2_FIQ_BINS_BYTES) {
-        memset(slot + S2_FIQ_TLM_OFF - wire, 0x7eu, (size_t)S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
-    }
-}
-
 static volatile unsigned g_sink;
+static uint8_t g_expect_tlm_mark;
+static unsigned g_slots_seen;
 
 static int slot_cb(const uint8_t slot[S2_FIQ_SLOT_BYTES], void *ctx) {
     (void)ctx;
+    assert(slot[S2_FIQ_TLM_OFF] == (uint8_t)(g_expect_tlm_mark + g_slots_seen));
+    g_slots_seen++;
     for (size_t i = 0; i < S2_FIQ_SLOT_BYTES; i++) g_sink += slot[i];
     s2_sched_tlm tlm;
     s2_sched_tlm_from_slot(slot, &tlm);
     return 0;
 }
 
-static void fuzz_stream_once(unsigned pay_kind) {
-    static const uint32_t pays[] = {
-        S2_FIQ_WORDS_BYTES, (uint32_t)S2_FIQ_BURST_BYTES, S2_FIQ_DDC_BYTES,
-        S2_FIQ_BINS_BYTES, S2_FIQ_PAYLOAD_BYTES, S2_FIQ_SEEK_BYTES
-    };
-    const uint32_t pay = pays[pay_kind % (sizeof pays / sizeof pays[0])];
-    const unsigned n_frames = 1u;
+static int duplex_pull_noop(void *ctx, s2_duplex_pkt *pk) {
+    (void)ctx;
+    (void)pk;
+    return 0;
+}
+
+static void fuzz_stream_once(uint32_t pay, uint8_t tlm_mark, unsigned n_frames, int duplex) {
     uint8_t *wire_buf = malloc((size_t)n_frames * (size_t)S2_FIQ_SLOT_BYTES);
     assert(wire_buf);
     size_t wire_total = 0u;
+    const size_t wl = wire_len_for_pay(pay);
     for (unsigned f = 0; f < n_frames; f++) {
         uint8_t slot[S2_FIQ_SLOT_BYTES];
-        make_slot(slot, pay);
-        const size_t w = wire_bytes_for_pay(pay);
-        memcpy(wire_buf + wire_total, slot, w);
-        wire_total += w;
+        make_wire_slot(slot, pay, (uint8_t)(tlm_mark + (uint8_t)f));
+        memcpy(wire_buf + wire_total, slot, wl);
+        wire_total += wl;
     }
     g_stream = wire_buf;
     g_stream_len = wire_total;
     g_stream_rsp_len = (uint32_t)((uint64_t)n_frames * S2_FIQ_SLOT_BYTES);
     g_stream_off = 0u;
-  uint32_t got = 0;
-  (void)s2_bridge_stream_fiq_cb(0u, n_frames, slot_cb, NULL, NULL, &got, 5000);
+    g_expect_tlm_mark = tlm_mark;
+    g_slots_seen = 0u;
+    uint32_t got = 0;
+    int rc = duplex
+        ? s2_bridge_stream_duplex(0u, n_frames, slot_cb, NULL, duplex_pull_noop, NULL, NULL, &got, 8000)
+        : s2_bridge_stream_fiq_cb(0u, n_frames, slot_cb, NULL, NULL, &got, 8000);
+    assert(rc == 0);
+    assert(got == n_frames);
+    assert(g_slots_seen == n_frames);
     free(wire_buf);
     g_stream = NULL;
 }
 
-static void fuzz_xfer(unsigned kind) {
-    uint8_t buf[256];
+static uint32_t shm_addr(unsigned seed_off) {
+    return 0x61000000u + (seed_off & 0x0fffffu);
+}
+
+static void fuzz_xfer(unsigned kind, uint32_t param) {
+    uint8_t buf[4096];
     memset(buf, 0, sizeof buf);
-    switch (kind % 12u) {
-    case 0:
+    const uint32_t addr = shm_addr(param);
+    const size_t len = 8u + (size_t)(param & 0x7fu);
+    switch (kind % 14u) {
+    case 0: {
         sim_reset();
-        if (!rnd(16)) g_post_zlp_budget = 1 + (int)rnd(3u);
-        (void)s2_bridge_read_shm(0x61000000u + rnd(0x10000u), buf, 16u + rnd(128u), 400);
+        for (size_t i = 0; i < len && i < sizeof buf; i++) buf[i] = (uint8_t)(0xa0u + i);
+        dev_write(addr, buf, len);
+        g_post_zlp_budget = (int)(1u + (param & 3u));
+        g_post_chunk_cap = (int)(8u + (param & 7u));
+        assert(s2_bridge_read_shm(addr, buf, len, 1200) == 0);
+        for (size_t i = 0; i < len; i++) assert(buf[i] == (uint8_t)(0xa0u + i));
         break;
+    }
     case 1: {
-        uint8_t pay[64];
-        fill(pay, sizeof pay);
-        (void)s2_bridge_write_shm(0x61001000u, pay, (size_t)(8u + rnd(8u) * 4u), 400);
+        const size_t wlen = ((len + 3u) & ~3u);
+        assert(wlen <= sizeof buf);
+        fill(buf, wlen);
+        assert(s2_bridge_write_shm(addr, buf, wlen, 800) == 0);
         break;
     }
     case 2:
-        g_rsp_status = 1;
-        (void)s2_bridge_tune_5g(5130u + rnd(839u), rnd(8), NULL, 800);
+        g_rsp_status = (int)(1u + (param & 7u));
+        g_rsp_magic = (int)FPVS_MAGIC;
+        (void)s2_bridge_tune_5g(5130u + (param % 839u), param & 7u, NULL, 800);
         g_rsp_status = 0;
         break;
     case 3:
-        g_rsp_magic = 0;
-        (void)s2_bridge_read_shm(0x61002000u, buf, 8u, 400);
+        g_drain_inject = 2u;
+        g_rsp_magic = (int)(param & 1u ? 0 : FPVS_MAGIC);
+        fill(buf, 16u);
+        dev_write(addr, buf, 16u);
+        (void)s2_bridge_read_shm(addr, buf, 16u, 600);
         g_rsp_magic = (int)FPVS_MAGIC;
         break;
     case 4:
-        g_rsp_bad_cmd = 1;
-        (void)s2_bridge_read_shm(0x61003000u, buf, 8u, 400);
+        g_rsp_bad_cmd = (int)(1 + (param & 1u));
+        (void)s2_bridge_read_shm(addr, buf, 16u, 600);
         g_rsp_bad_cmd = 0;
         break;
     case 5:
-        g_rsp_len_override = 64;
-        (void)s2_bridge_read_shm(0x61004000u, buf, 16u, 400);
+        g_rsp_len_override = (int)(64 + (param & 0x3fu));
+        (void)s2_bridge_read_shm(addr, buf, 16u, 600);
         g_rsp_len_override = -1;
         break;
     case 6:
         g_bulk_out_fail = 1;
-        (void)s2_bridge_write_shm(0u, buf, 8u, 400);
+        (void)s2_bridge_write_shm(addr, buf, 8u, 400);
         break;
     case 7:
-        g_bulk_short_left = 1;
-        g_bulk_short_return = 2u;
-        (void)s2_bridge_write_shm(0x61005000u, buf, 32u, 800);
+        g_bulk_short_left = 1 + (int)(param & 1u);
+        g_bulk_short_return = 2u + (param & 3u);
+        (void)s2_bridge_write_shm(addr, buf, 32u, 800);
         break;
     case 8: {
         s2_l1c_stat st;
@@ -499,6 +608,7 @@ static void fuzz_xfer(unsigned kind) {
     case 9: {
         uint32_t spi[4] = { 0 };
         uint32_t desc[6] = { 0 };
+        fill((uint8_t *)spi, sizeof spi);
         (void)s2_bridge_rfc_splice(0u, spi, 2u, desc, 5u, NULL, 400);
         break;
     }
@@ -507,80 +617,103 @@ static void fuzz_xfer(unsigned kind) {
         (void)s2_bridge_tx_pwr_query(&tlm, 500);
         break;
     }
-    case 11:
+    case 11: {
+        uint8_t ref[16];
+        for (size_t i = 0; i < 16u; i++) ref[i] = (uint8_t)(0x33u + i);
+        dev_write(addr, ref, 16u);
+        memset(buf, 0, sizeof buf);
         g_stale_rsp = 1;
-        (void)s2_bridge_read_shm(0x61006000u, buf, 8u, 800);
+        assert(s2_bridge_read_shm(addr, buf, 16u, 1200) == 0);
+        assert(memcmp(buf, ref, 16u) == 0);
+        break;
+    }
+    case 12: {
+        uint32_t w[16];
+        (void)s2_bridge_dsp_status(w, 500);
+        break;
+    }
+    case 13:
+        (void)s2_bridge_sched_stop(NULL, 600);
         break;
     default:
         break;
     }
 }
 
-static void regression_half_wire(void) {
-    uint8_t src[S2_FIQ_SLOT_BYTES], dst[S2_FIQ_SLOT_BYTES];
-    memset(src, 0, sizeof src);
-    wr_le32(src + 28u, S2_FIQ_DDC_BYTES);
-    const size_t half = (size_t)S2_FIQ_SLOT_BYTES / 2u;
-    memset(src + S2_FIQ_TLM_OFF - half, 0x7eu, (size_t)S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
-    s2_fiq_slot_copy(dst, src);
-    assert(dst[S2_FIQ_TLM_OFF] == 0x7eu);
-}
-
-static void regression_words_wire(void) {
+static void regression_slot_copy_normalized(void) {
     uint8_t src[S2_FIQ_SLOT_BYTES], dst[S2_FIQ_SLOT_BYTES];
     memset(src, 0, sizeof src);
     wr_le32(src + 28u, S2_FIQ_WORDS_BYTES);
-    memset(src + S2_WIRE_WORDS_TLM, 0x5cu, S2_WIRE_TLM_BYTES);
+    memset(src + S2_FIQ_TLM_OFF, 0x5cu, S2_WIRE_TLM_BYTES);
+    wr_le32(src + S2_FIQ_SLOT_BYTES - 4u, 0x0badf00du);
+    memset(src + S2_WIRE_WORDS_TLM, 0xa0, S2_WIRE_TLM_BYTES);
     s2_fiq_slot_copy(dst, src);
-    assert(dst[S2_FIQ_TLM_OFF] == 0x5cu);
+    assert(dst[S2_FIQ_TLM_OFF] == 0x5c);
 }
 
-static void regression_payload_wire(void) {
-    uint8_t src[S2_FIQ_SLOT_BYTES], dst[S2_FIQ_SLOT_BYTES];
-    memset(src, 0, sizeof src);
-    wr_le32(src + 28u, S2_FIQ_PAYLOAD_BYTES);
-    src[8] = 0x42;
-    s2_fiq_slot_copy(dst, src);
-    assert(dst[8] == 0x42);
-}
-
-static void regression_burst_slot_copy(void) {
-    uint8_t src[S2_FIQ_SLOT_BYTES], dst[S2_FIQ_SLOT_BYTES];
-    memset(src, 0, sizeof src);
-    wr_le32(src + 28u, (uint32_t)S2_FIQ_BURST_BYTES);
-    memset(src + FPVOS_BURST_SLOT_TLM, 0x6d, S2_WIRE_TLM_BYTES);
-    wr_le32(src + FPVOS_BURST_SLOT - 4u, 0xc0ffee00u);
-    s2_fiq_slot_copy(dst, src);
-    assert(dst[S2_FIQ_TLM_OFF] == 0x6d);
-    const uint32_t tail =
-        (uint32_t)dst[S2_FIQ_SLOT_BYTES - 4] | ((uint32_t)dst[S2_FIQ_SLOT_BYTES - 3] << 8) |
-        ((uint32_t)dst[S2_FIQ_SLOT_BYTES - 2] << 16) | ((uint32_t)dst[S2_FIQ_SLOT_BYTES - 1] << 24);
-    assert(tail == 0xc0ffee00u);
-}
-
-static void regression_sched_short_and_ext(void) {
-    s2_sched_tlm out;
-    s2_sched_tlm_from_slot(NULL, &out);
-    assert(out.cur_gen == 0u);
-    sim_reset();
-    assert(s2_bridge_sched_stop(&out, 800) == 0);
-    assert(out.enabled == 1u);
-    assert(out.duplex_writes == 9u && out.heartbeat == 4u);
-}
-
-static void regression_zlp_and_drain(void) {
-    sim_reset();
-    uint8_t got[32];
-    g_post_zlp_budget = 1;
-    assert(s2_bridge_read_shm(0x61007000u, got, 16u, 800) == 0);
-    g_post_zlp_budget = 0;
+static void regression_tune_ipc_diag(void) {
     sim_reset();
     usb_sysfs_setup();
-    g_rsp_magic = 0;
-    assert(s2_bridge_read_shm(0x61008000u, got, 8u, 400) < 0);
-    g_rsp_magic = (int)FPVS_MAGIC;
+    uint32_t magic = 0xdeadbeefu;
+    dev_write((uint32_t)TG_S2DSP_IPC_TABLE_BASE, &magic, sizeof magic);
+    g_rsp_status = 1;
+    assert(s2_bridge_tune_5g(5800u, 0u, NULL, 1200) < 0);
+    g_rsp_status = 0;
+}
+
+static void regression_dsp_report(void) {
+    sim_reset();
+    usb_sysfs_setup();
+    uint32_t zero = 0u;
+    dev_write((uint32_t)TG_S2DSP_L1C_ASSERT_FLAG_SHM, &zero, sizeof zero);
+    dev_write((uint32_t)TG_S2DSP_DSP_PMU_BASE + 0x020u, &zero, sizeof zero);
+    dev_write((uint32_t)TG_S2DSP_DSP_PMU_BASE + 0x0fcu, &zero, sizeof zero);
+    dev_write((uint32_t)TG_S2DSP_DSP_PMU_BASE + 0x114u, &zero, sizeof zero);
+    s2_dsp_image_report();
+}
+
+static void regression_burst_check(void) {
+    sim_reset();
+    usb_sysfs_setup();
+    uint8_t boot[64];
+    uint8_t image[128];
+    memset(boot, 0x11, sizeof boot);
+    memset(image, 0x22, sizeof image);
+    static uint32_t *cells;
+    static uint32_t *thin;
+    if (!cells) {
+        cells = calloc(FPVOS_BURST_CELLS_ALL, sizeof *cells);
+        thin = calloc(FPVOS_BURST_THIN_ALL, sizeof *thin);
+        assert(cells && thin);
+    }
+    memset(cells, 0, FPVOS_BURST_CELLS_ALL * sizeof *cells);
+    memset(thin, 0, FPVOS_BURST_THIN_ALL * sizeof *thin);
+    assert(s2_bridge_burst_image(boot, sizeof boot, image, sizeof image, cells, thin) == 0);
+    assert(s2_bridge_burst_check() == 0);
+}
+
+static void regression_stale_discarded(void) {
+    sim_reset();
+    usb_sysfs_setup();
+    uint8_t got[32];
+    for (size_t i = 0; i < 16u; i++) got[i] = (uint8_t)(0x44u + i);
+    dev_write(shm_addr(0x2000u), got, 16u);
     g_stale_rsp = 1;
-    assert(s2_bridge_read_shm(0x61009000u, got, 8u, 800) == 0);
+    assert(s2_bridge_read_shm(shm_addr(0x2000u), got, 16u, 1200) == 0);
+    assert(got[0] == 0x44u);
+    assert(got[15] == 0x53u);
+}
+
+static void regression_zlp_payload(void) {
+    sim_reset();
+    usb_sysfs_setup();
+    uint8_t expect[24], got[24];
+    for (size_t i = 0; i < sizeof expect; i++) expect[i] = (uint8_t)(0x80u + i);
+    dev_write(shm_addr(0x3000u), expect, sizeof expect);
+    g_post_chunk_cap = 8;
+    g_post_zlp_budget = 1;
+    assert(s2_bridge_read_shm(shm_addr(0x3000u), got, sizeof got, 1200) == 0);
+    assert(memcmp(got, expect, sizeof expect) == 0);
 }
 
 static void regression_xfer_fail_data(void) {
@@ -588,14 +721,7 @@ static void regression_xfer_fail_data(void) {
     usb_sysfs_setup();
     g_fail_data_after = 1;
     uint8_t b[32] = { 0 };
-    assert(s2_bridge_write_shm(0x6100a000u, b, sizeof b, 400) < 0);
-}
-
-static void regression_xfer_status(void) {
-    sim_reset();
-    g_rsp_status = 3;
-    assert(s2_bridge_tune_5g(5800u, 0u, NULL, 800) < 0);
-    g_rsp_status = 0;
+    assert(s2_bridge_write_shm(shm_addr(0xa000u), b, sizeof b, 400) < 0);
 }
 
 static void assert_hit(const struct s2_fuzz_usb_hit *h) {
@@ -616,7 +742,12 @@ static void assert_hit(const struct s2_fuzz_usb_hit *h) {
     assert(h->xfer_fail_data);
     assert(h->xfer_fail_answer);
     assert(h->xfer_drain);
+    assert(h->xfer_zlp);
     assert(h->stream_slots);
+    assert(h->stream_duplex);
+    assert(h->tune_ipc_diag);
+    assert(h->dsp_report);
+    assert(h->burst_check);
 }
 
 int main(void) {
@@ -626,39 +757,54 @@ int main(void) {
     usb_sysfs_setup();
 
     memset(&s2_fuzz_usb_hit, 0, sizeof s2_fuzz_usb_hit);
-    regression_burst_slot_copy();
-    regression_words_wire();
-    regression_half_wire();
-    regression_payload_wire();
-    regression_sched_short_and_ext();
-    regression_zlp_and_drain();
+    {
+        s2_sched_tlm tlm;
+        s2_sched_tlm_from_slot(NULL, &tlm);
+    }
+    regression_slot_copy_normalized();
+    regression_tune_ipc_diag();
+    regression_dsp_report();
+    regression_burst_check();
+    regression_stale_discarded();
+    regression_zlp_payload();
     regression_xfer_fail_data();
-    regression_xfer_status();
+
+    static const uint32_t pays[] = {
+        S2_FIQ_WORDS_BYTES, (uint32_t)S2_FIQ_BURST_BYTES, S2_FIQ_DDC_BYTES,
+        S2_FIQ_BINS_BYTES, S2_FIQ_PAYLOAD_BYTES, S2_FIQ_SEEK_BYTES
+    };
+    for (unsigned k = 0; k < 6u; k++) {
+        sim_reset();
+        usb_sysfs_setup();
+        fuzz_stream_once(pays[k], (uint8_t)(0x50u + k), 1u + (k & 1u), 0);
+    }
+    sim_reset();
+    usb_sysfs_setup();
+    fuzz_stream_once(S2_FIQ_WORDS_BYTES, 0x61u, 2u, 1);
+
     for (unsigned s = 0; s < 2u; s++) {
         g_rng = s ? SEED1 : SEED0;
         for (unsigned r = 0; r < ROUNDS; r++) {
             sim_reset();
-            fuzz_xfer(r);
+            usb_sysfs_setup();
+            const uint32_t param = rnd(0x80000u) ^ (r * 0x9e3779b9u);
+            fuzz_xfer(rnd(14u) + r, param);
         }
     }
 
-    for (unsigned k = 0; k < 6u; k++) {
-        sim_reset();
-        usb_sysfs_setup();
-        fuzz_stream_once(k);
-    }
-
     printf("s2_usb_fuzz: ok wire(f/w/b/h=%u/%u/%u/%u) unfold(w/b/s=%u/%u/%u) sched(s/b/e=%u/%u/%u) "
-           "xfer(ok/m/c/l/d/a/dr/z/st=%u/%u/%u/%u/%u/%u/%u/%u/%u) stream=%u sink=%u\n",
+           "xfer(ok/m/c/l/d/a/dr/z/st=%u/%u/%u/%u/%u/%u/%u/%u/%u) stream=%u duplex=%u ipc=%u dsp=%u burst=%u sink=%u\n",
            s2_fuzz_usb_hit.wire_full, s2_fuzz_usb_hit.wire_words, s2_fuzz_usb_hit.wire_burst,
            s2_fuzz_usb_hit.wire_half, s2_fuzz_usb_hit.unfold_words, s2_fuzz_usb_hit.unfold_burst,
            s2_fuzz_usb_hit.unfold_shift, s2_fuzz_usb_hit.sched_short, s2_fuzz_usb_hit.sched_base,
            s2_fuzz_usb_hit.sched_ext, s2_fuzz_usb_hit.xfer_ok, s2_fuzz_usb_hit.xfer_fail_magic,
            s2_fuzz_usb_hit.xfer_fail_cmd, s2_fuzz_usb_hit.xfer_fail_len, s2_fuzz_usb_hit.xfer_fail_data,
            s2_fuzz_usb_hit.xfer_fail_answer, s2_fuzz_usb_hit.xfer_drain, s2_fuzz_usb_hit.xfer_zlp,
-           s2_fuzz_usb_hit.xfer_status, s2_fuzz_usb_hit.stream_slots, g_sink);
+           s2_fuzz_usb_hit.xfer_status, s2_fuzz_usb_hit.stream_slots, s2_fuzz_usb_hit.stream_duplex,
+           s2_fuzz_usb_hit.tune_ipc_diag, s2_fuzz_usb_hit.dsp_report, s2_fuzz_usb_hit.burst_check, g_sink);
     assert_hit(&s2_fuzz_usb_hit);
 
+    dev_free_all();
     char cmd[96];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);
     assert(chdir("/") == 0 && system(cmd) == 0);

@@ -808,6 +808,7 @@ int s2_bridge_tune_5g(uint32_t freq_mhz, uint32_t bw_code, s2_rx_stats *out, int
         uint32_t ipc_tbl[2 + 25 * 5];
         if (s2_bridge_read_shm((uint32_t)TG_S2DSP_IPC_TABLE_BASE, ipc_tbl, sizeof ipc_tbl, 1000) == 0 &&
             ipc_tbl[0] == 0xdeadbeefu) {
+            S2_FUZZ_HIT(tune_ipc_diag);
             static const uint32_t k_chs[11] = { 0u, 1u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 19u, 20u };
             fprintf(stderr, "s2_loader: tune_5g diag ipc:");
             for (size_t i = 0; i < sizeof k_chs / sizeof *k_chs; i++) {
@@ -886,6 +887,7 @@ static void verify_dsp_shm(uint32_t addr, const uint8_t *ref, size_t len, const 
 void s2_dsp_image_report(void) {
     static const char *const st[] = { "stock", "armed", "running", "FAILED" };
     uint32_t w[16], w2[16], flag = 0u, dsp_pll = 0u, dsp_sel = 0u, dsp_div = 0u;
+    S2_FUZZ_HIT(dsp_report);
     if (s2_bridge_dsp_status(w, 1000) != 0) { printf("dsp: no status\n"); return; }
     const uint32_t state = w[0] & 3u, failed_starts = (w[0] >> 8) & 0xffu;
     if (state == 0u) return;
@@ -986,6 +988,7 @@ uint32_t s2_bridge_burst_sym0(const uint32_t *row, size_t words) {
 
 int s2_bridge_burst_check(void) {
     if (!g_burst_ref) return -1;
+    S2_FUZZ_HIT(burst_check);
     const size_t cells = g_burst_image_len, thin = cells + 4u * FPVOS_BURST_CELLS_ALL, all = thin + 4u * FPVOS_BURST_THIN_ALL;
     for (size_t off = 0u; off < all;) {
         uint8_t got[4096];
@@ -1205,6 +1208,7 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
 
     size_t slot_fill = 0u;
     uint32_t got_frames = 0u;
+    if (ok && cmd == FPVS_CMD_STREAM_DUPLEX) S2_FUZZ_HIT(stream_duplex);
     if (ok) {
         /* Queued 32 KiB async URBs with dedicated staging buffers so ZLPs never scramble order. The chip
          * itself holds only ~4 ms: 32 of them (1 MB, 16 ms) cover the times this thread runs late. */
@@ -1781,15 +1785,6 @@ void s2_fiq_slot_copy(uint8_t dst[S2_FIQ_SLOT_BYTES], const uint8_t src[S2_FIQ_S
     const size_t wire = slot_wire_bytes(src);
     memcpy(dst, src, wire);
     if (wire == S2_FIQ_SLOT_BYTES) return;
-    if (wire == S2_WIRE_WORDS) {
-        memcpy(dst + S2_FIQ_TLM_OFF, src + S2_WIRE_WORDS_TLM, S2_WIRE_TLM_BYTES);
-        memcpy(dst + S2_FIQ_SLOT_BYTES - 4u, src + S2_WIRE_WORDS - 4u, 4u);
-        return;
-    }
-    if (wire == FPVOS_BURST_SLOT) {
-        memcpy(dst + S2_FIQ_TLM_OFF, src + FPVOS_BURST_SLOT_TLM, S2_WIRE_TLM_BYTES);
-        memcpy(dst + S2_FIQ_SLOT_BYTES - 4u, src + FPVOS_BURST_SLOT - 4u, 4u);
-        return;
-    }
-    memcpy(dst + S2_FIQ_TLM_OFF, src + S2_FIQ_TLM_OFF - wire, S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
+    memcpy(dst + S2_FIQ_TLM_OFF, src + S2_FIQ_TLM_OFF, S2_WIRE_TLM_BYTES);
+    memcpy(dst + S2_FIQ_SLOT_BYTES - 4u, src + S2_FIQ_SLOT_BYTES - 4u, 4u);
 }

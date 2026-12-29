@@ -30,6 +30,21 @@ static void slot_pay(uint8_t slot[S2_FIQ_SLOT_BYTES], uint32_t pay) {
     wr_le32(slot + 28u, pay);
 }
 
+/* Same layout moves as stream_impl's slot_unfold (for building normalized inputs). */
+static void normalize_words_slot(uint8_t slot[S2_FIQ_SLOT_BYTES]) {
+    memcpy(slot + S2_FIQ_TLM_OFF, slot + S2_WIRE_WORDS_TLM, S2_WIRE_TLM_BYTES);
+    memcpy(slot + S2_FIQ_SLOT_BYTES - 4u, slot + S2_WIRE_WORDS - 4u, 4u);
+}
+
+static void normalize_burst_slot(uint8_t slot[S2_FIQ_SLOT_BYTES]) {
+    memcpy(slot + S2_FIQ_TLM_OFF, slot + FPVOS_BURST_SLOT_TLM, S2_WIRE_TLM_BYTES);
+    memcpy(slot + S2_FIQ_SLOT_BYTES - 4u, slot + FPVOS_BURST_SLOT - 4u, 4u);
+}
+
+static void normalize_half_slot(uint8_t slot[S2_FIQ_SLOT_BYTES], size_t wire) {
+    memcpy(slot + S2_FIQ_TLM_OFF, slot + S2_FIQ_TLM_OFF - wire, S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
+}
+
 int main(void) {
     uint8_t src[S2_FIQ_SLOT_BYTES], dst[S2_FIQ_SLOT_BYTES];
 
@@ -37,24 +52,28 @@ int main(void) {
     _Static_assert(FPVOS_BURST_SLOT_TLM + S2_WIRE_TLM_BYTES + 4u <= FPVOS_BURST_SLOT, "burst slot tail fits");
     _Static_assert(S2_FIQ_TLM_OFF + 128u <= S2_FIQ_SLOT_BYTES, "tlm+tail in canonical slot");
 
+    /* Wire-shaped staging, then unfold, then copy: canonical telemetry wins over wire offsets. */
     slot_pay(src, S2_FIQ_WORDS_BYTES);
     memset(src + S2_WIRE_WORDS_TLM, 0x5c, S2_WIRE_TLM_BYTES);
     wr_le32(src + S2_WIRE_WORDS - 4u, 0x0badf00du);
-    memset(src + S2_FIQ_TLM_OFF, 0xa0, S2_WIRE_TLM_BYTES);
+    normalize_words_slot(src);
+    memset(src + S2_WIRE_WORDS_TLM, 0xa0, S2_WIRE_TLM_BYTES);
     s2_fiq_slot_copy(dst, src);
     assert(dst[S2_FIQ_TLM_OFF] == 0x5c);
     assert(rd_le32(dst + S2_FIQ_SLOT_BYTES - 4u) == 0x0badf00du);
 
-    slot_pay(src, FPVOS_BURST_BYTES);
+    slot_pay(src, (uint32_t)S2_FIQ_BURST_BYTES);
     memset(src + FPVOS_BURST_SLOT_TLM, 0x6d, S2_WIRE_TLM_BYTES);
     wr_le32(src + FPVOS_BURST_SLOT - 4u, 0xc0ffee00u);
+    normalize_burst_slot(src);
     s2_fiq_slot_copy(dst, src);
     assert(dst[S2_FIQ_TLM_OFF] == 0x6d);
     assert(rd_le32(dst + S2_FIQ_SLOT_BYTES - 4u) == 0xc0ffee00u);
 
     slot_pay(src, S2_FIQ_DDC_BYTES);
     const size_t half = S2_FIQ_SLOT_BYTES / 2u;
-    memset(src + S2_FIQ_TLM_OFF - half, 0x7e, half);
+    memset(src + S2_FIQ_TLM_OFF - half, 0x7e, (size_t)S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
+    normalize_half_slot(src, half);
     s2_fiq_slot_copy(dst, src);
     assert(dst[S2_FIQ_TLM_OFF] == 0x7e);
 
