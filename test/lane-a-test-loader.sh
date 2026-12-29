@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# lane/q-a-test-loader — host tests for service/s2_loader.c (run from repo root).
+# Host tests for service/s2_loader.c (run from repo root).
 # SPDX-License-Identifier: AGPL-3.0-or-later
 set -euo pipefail
 
@@ -23,3 +23,7 @@ timeout 150 /tmp/s2_loader_bridge_xfer_test
 
 cc "${CFLAGS[@]}" "${ANDROID_CFLAGS[@]}" test/s2_loader_stream_urb_test.c -o /tmp/s2_loader_stream_urb_test
 timeout 180 /tmp/s2_loader_stream_urb_test
+
+# The whole load, with every device operation failing once
+cc "${CFLAGS[@]}" "${ANDROID_CFLAGS[@]}" test/s2_loader_load_test.c -o /tmp/s2_loader_load_test
+timeout 180 /tmp/s2_loader_load_test

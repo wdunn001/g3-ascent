@@ -31,6 +31,7 @@
 #include "fpvos_burst.h"
 #include "fpvos_l1c_lite.h"
 #include "fpvos_tx_pwr.h"
+#include "s2_loader.h"
 #include "tg_fpvos_contract.h"
 
 #undef TG_PATH_RADIO_RESET
@@ -94,8 +95,11 @@ struct fpvs_rsp_sim { uint32_t magic, cmd, status, len; };
 enum { FAKE_USB_FD = 150 };
 static struct fpvs_req_sim g_req;
 static int g_have_req;
-static size_t g_wrshm_got;
+static size_t g_wrshm_got;                       /* bytes of the request's data so far */
+static unsigned g_reqs;                          /* requests since sim_reset() */
 static uint8_t g_dev_shm[1u << 20];
+static uint8_t g_tx_mem[102400];                 /* the TX buffer: 25,600 samples (S2_TX_MAX_SAMPLES) */
+static uint8_t g_pay[1024];                      /* the data of the last splice or scheduler command */
 
 static size_t dev_shm_off(uint32_t addr) {
     uint32_t rel = addr;
@@ -144,8 +148,12 @@ static int handle_bulk_out(struct usbdevfs_bulktransfer *b) {
     }
     const uint8_t *p = (const uint8_t *)b->data;
     if (b->len == (unsigned)sizeof g_req && g_have_req == 0) {
+        uint32_t magic;
+        memcpy(&magic, p, sizeof magic);
+        if (magic != FPVS_MAGIC) return (int)b->len; /* a duplex packet: no request */
         memcpy(&g_req, p, sizeof g_req);
         g_have_req = 1;
+        g_reqs++;
         g_wrshm_got = 0u;
         return (int)b->len;
     }
@@ -167,13 +175,26 @@ static int handle_bulk_out(struct usbdevfs_bulktransfer *b) {
         g_wrshm_got += b->len;
         return (int)b->len;
     }
-    if (g_have_req && (g_req.cmd == FPVS_CMD_TX_STAGE || g_req.cmd == FPVS_CMD_TX_STAGE_AT ||
-                       g_req.cmd == FPVS_CMD_RFC_SPLICE || g_req.cmd == FPVS_CMD_SCHED_CTL ||
-                       g_req.cmd == FPVS_CMD_TX_PWR || g_req.cmd == FPVS_CMD_DSP_CTL)) {
-        return (int)b->len;
+    if (g_have_req) {
+        uint8_t *to = g_pay;
+        size_t cap = sizeof g_pay, off = g_wrshm_got;
+        if (g_req.cmd == FPVS_CMD_TX_STAGE) {
+            to = g_tx_mem;
+            cap = sizeof g_tx_mem;
+            off += g_req.a0;
+        } else if (g_req.cmd == FPVS_CMD_TX_STAGE_AT) {
+            to = g_dev_shm;
+            cap = sizeof g_dev_shm;
+            off += dev_shm_off(g_req.a0);
+        }
+        assert(off + b->len <= cap);
+        memcpy(to + off, p, b->len);
+        g_wrshm_got += b->len;
     }
     return (int)b->len;
 }
+
+static int is_stream(uint32_t cmd) { return cmd == FPVS_CMD_STREAM_FIQ || cmd == FPVS_CMD_STREAM_DUPLEX; }
 
 static uint32_t rsp_payload_len(const struct fpvs_req_sim *req) {
     if (g_rsp_len_override >= 0) return (uint32_t)g_rsp_len_override;
@@ -186,6 +207,9 @@ static uint32_t rsp_payload_len(const struct fpvs_req_sim *req) {
     if (req->cmd == FPVS_CMD_TX_PWR) return (uint32_t)sizeof(struct fpvos_l1c_tx_tlm);
     if (req->cmd == FPVS_CMD_RDSHM) return req->a1;
     if (req->cmd == FPVS_CMD_WRSHM) return 0u;
+    if (req->cmd == FPVS_CMD_TX_STAGE) return 4u;    /* how many samples there are now */
+    if (req->cmd == FPVS_CMD_TX_STAGE_AT) return 0u;
+    if (is_stream(req->cmd)) return req->a1 == S2_DUPLEX_CONTINUOUS ? req->a1 : req->a1 * S2_FIQ_SLOT_BYTES;
     return req->a1;
 }
 
@@ -229,8 +253,8 @@ static int handle_bulk_in(struct usbdevfs_bulktransfer *b) {
         rsp.status = (uint32_t)g_rsp_status;
         rsp.len = pay;
         memcpy(b->data, &rsp, sizeof rsp);
-        if (g_req.cmd == FPVS_CMD_WRSHM) {
-            g_have_req = 0;
+        if (g_req.cmd == FPVS_CMD_WRSHM || is_stream(g_req.cmd)) {
+            g_have_req = 0; /* (this device has no asynchronous transfers: a stream ends after its answer) */
         } else {
             g_post_cmd = g_req.cmd;
             g_post_a0 = g_req.a0;
@@ -295,8 +319,6 @@ static int test_clock_gettime(clockid_t clk, struct timespec *ts) {
 #undef usleep
 #undef clock_gettime
 #undef __ANDROID__
-
-#include "s2_loader.h"
 
 static uint32_t le32_rd(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -365,7 +387,20 @@ static void sim_reset(void) {
     memset(g_tune_words, 0, sizeof g_tune_words);
     memset(g_l1c_words, 0, sizeof g_l1c_words);
     memset(g_dev_shm, 0, sizeof g_dev_shm);
+    memset(g_tx_mem, 0, sizeof g_tx_mem);
+    memset(g_pay, 0, sizeof g_pay);
+    memset(&g_req, 0, sizeof g_req);
+    g_reqs = 0u;
 }
+
+/* The device is there and would answer well: a refused argument is refused before the device is even opened. */
+#define REFUSED(call) do { \
+    sim_reset(); \
+    assert(call); \
+    assert(g_usb_node_opens == 0 && g_reqs == 0u); \
+} while (0)
+
+static uint32_t pay_word(size_t i) { return le32_rd(g_pay + 4u * i); }
 
 static int reaches_agent(const s2_load_plan *p) {
     g_usb_node_opens = 0;
@@ -402,6 +437,13 @@ static void test_load_plan_bounds(void) {
     assert(!reaches_agent(NULL));
     bad = ok;
     bad.ap_len = 256u;
+    assert(reaches_agent(&bad));
+    bad.ap_len = (size_t)TG_S2DSP_AP_STANDALONE_MAX; /* (nothing is read of it: the agent does not stop) */
+    assert(reaches_agent(&bad));
+    bad = ok;
+    bad.l1c_len = 256u;
+    assert(reaches_agent(&bad));
+    bad.l1c_len = 65536u;
     assert(reaches_agent(&bad));
 }
 
@@ -453,14 +495,23 @@ static void test_bridge_open_errors(void) {
 }
 
 static void test_shm_arg_checks(void) {
-    uint8_t buf[16];
-    assert(s2_bridge_read_shm(0x61000000u, NULL, 4u, 100) < 0);
-    assert(s2_bridge_read_shm(0x61000000u, buf, 0u, 100) < 0);
-    assert(s2_bridge_read_shm(0x61000000u, buf, 4097u, 100) < 0);
-    assert(s2_bridge_write_shm(0u, NULL, 4u, 100) < 0);
-    assert(s2_bridge_write_shm(0u, buf, 0u, 100) < 0);
-    assert(s2_bridge_write_shm(0u, buf, 4097u, 100) < 0);
-    assert(s2_bridge_write_shm(0u, buf, 3u, 100) < 0);
+    static uint8_t buf[4100];
+    const uint32_t at = 0x61000000u;
+    usb_sysfs_standalone_ap();
+    REFUSED(s2_bridge_read_shm(at, NULL, 4u, 100) < 0);
+    REFUSED(s2_bridge_read_shm(at, buf, 0u, 100) < 0);
+    REFUSED(s2_bridge_read_shm(at, buf, 4097u, 100) < 0);
+    REFUSED(s2_bridge_write_shm(at, NULL, 4u, 100) < 0);
+    REFUSED(s2_bridge_write_shm(at, buf, 0u, 100) < 0);
+    REFUSED(s2_bridge_write_shm(at, buf, 4100u, 100) < 0); /* a multiple of 4: only too long */
+    for (size_t odd = 1u; odd < 4u; odd++) REFUSED(s2_bridge_write_shm(at, buf, odd, 100) < 0);
+
+    sim_reset();
+    assert(s2_bridge_read_shm(at, buf, 1u, 100) == 0 && g_req.a1 == 1u);
+    assert(s2_bridge_read_shm(at, buf, 4096u, 100) == 0 && g_req.a1 == 4096u);
+    assert(s2_bridge_write_shm(at, buf, 4u, 100) == 0 && g_req.a1 == 4u);
+    assert(s2_bridge_write_shm(at, buf, 4096u, 100) == 0 && g_req.a1 == 4096u);
+    assert(g_reqs == 4u);
 }
 
 static void test_shm_roundtrip(void) {
@@ -507,10 +558,12 @@ static void test_shm_bad_answer(void) {
 }
 
 static void test_tune_5g_bounds(void) {
-    assert(s2_bridge_tune_5g(5129u, 0u, NULL, 100) < 0);
-    assert(s2_bridge_tune_5g(5970u, 0u, NULL, 100) < 0);
-    sim_reset();
     usb_sysfs_standalone_ap();
+    REFUSED(s2_bridge_tune_5g(0u, 0u, NULL, 100) < 0);
+    REFUSED(s2_bridge_tune_5g(5129u, 0u, NULL, 100) < 0);
+    REFUSED(s2_bridge_tune_5g(5970u, 0u, NULL, 100) < 0);
+    REFUSED(s2_bridge_tune_5g(UINT32_MAX, 0u, NULL, 100) < 0);
+    sim_reset();
     memset(g_tune_words, 0, sizeof g_tune_words);
     g_tune_words[0] = 5130u - 3186u;
     s2_rx_stats st;
@@ -524,78 +577,213 @@ static void test_tune_5g_bounds(void) {
 }
 
 static void test_dsp_image_bounds(void) {
-    static uint8_t boot[16], image[16];
-    const size_t img_max = (size_t)(TG_S2DSP_DSP_MAPS_BASE - TG_S2DSP_DSP_IMAGE_BASE);
-    assert(s2_bridge_dsp_image(NULL, 16, image, 16) < 0);
-    assert(s2_bridge_dsp_image(boot, 16, NULL, 16) < 0);
-    assert(s2_bridge_dsp_image(boot, 0u, image, 16) < 0);
-    assert(s2_bridge_dsp_image(boot, 0x1001u, image, 16) < 0);
-    assert(s2_bridge_dsp_image(boot, 16, image, 0u) < 0);
-    assert(s2_bridge_dsp_image(boot, 16, image, img_max + 1u) < 0);
+    /* as long as the longest that is refused: without the check it would go to the device */
+    static uint8_t boot[0x1001], image[TG_S2DSP_DSP_MAPS_BASE - TG_S2DSP_DSP_IMAGE_BASE + 1];
+    const size_t img_max = sizeof image - 1u;
+    for (size_t i = 0; i < sizeof boot; i++) boot[i] = (uint8_t)(i * 7u + 1u);
+    for (size_t i = 0; i < sizeof image; i++) image[i] = (uint8_t)(i * 5u + (i >> 8));
+    usb_sysfs_standalone_ap();
+    REFUSED(s2_bridge_dsp_image(NULL, 16u, image, 16u) < 0);
+    REFUSED(s2_bridge_dsp_image(boot, 16u, NULL, 16u) < 0);
+    REFUSED(s2_bridge_dsp_image(boot, 0u, image, 16u) < 0);
+    REFUSED(s2_bridge_dsp_image(boot, 0x1001u, image, 16u) < 0);
+    REFUSED(s2_bridge_dsp_image(boot, 16u, image, 0u) < 0);
+    REFUSED(s2_bridge_dsp_image(boot, 16u, image, img_max + 1u) < 0);
+
+    sim_reset();
+    assert(s2_bridge_dsp_image(boot, 1u, image, 1u) == 0);
+    sim_reset();
+    assert(s2_bridge_dsp_image(boot, 0x1000u, image, img_max) == 0);
+    assert(memcmp(g_dev_shm + dev_shm_off((uint32_t)TG_S2DSP_DSP_IMAGE_BOOT_BASE), boot, 0x1000u) == 0);
+    assert(memcmp(g_dev_shm + dev_shm_off((uint32_t)TG_S2DSP_DSP_IMAGE_BASE), image, img_max) == 0);
+    assert(g_req.cmd == FPVS_CMD_DSP_CTL && g_req.a0 == 0u && g_req.a1 == (uint32_t)TG_S2DSP_DSP_IMAGE_BOOT_BASE);
 }
 
 static void test_burst_image_bounds(void) {
-    static uint8_t boot[16], image[16];
+    static uint8_t boot[0x801], image[TG_S2DSP_DSP_BURST_CELLS_BASE - TG_S2DSP_DSP_BURST_BASE + 1];
     static uint32_t cells[FPVOS_BURST_CELLS_ALL], thin[FPVOS_BURST_THIN_ALL];
-    const size_t img_max = (size_t)(TG_S2DSP_DSP_BURST_CELLS_BASE - TG_S2DSP_DSP_BURST_BASE);
-    assert(s2_bridge_burst_image(NULL, 16, image, 16, cells, thin) < 0);
-    assert(s2_bridge_burst_image(boot, 16, image, 16, NULL, thin) < 0);
-    assert(s2_bridge_burst_image(boot, 0x801u, image, 16, cells, thin) < 0);
-    assert(s2_bridge_burst_image(boot, 16, image, img_max + 1u, cells, thin) < 0);
+    const size_t img_max = sizeof image - 1u;
+    memset(image, 0x5a, sizeof image);
+    for (size_t i = 0; i < FPVOS_BURST_CELLS_ALL; i++) cells[i] = 0x10000000u + (uint32_t)i;
+    for (size_t i = 0; i < FPVOS_BURST_THIN_ALL; i++) thin[i] = 0x20000000u + (uint32_t)i;
+    usb_sysfs_standalone_ap();
+    /* no image yet: nothing to check or to change */
+    REFUSED(s2_bridge_burst_check() < 0);
+    REFUSED(s2_bridge_burst_sym0(cells, 4u) == 0u);
+
+    REFUSED(s2_bridge_burst_image(NULL, 16u, image, 16u, cells, thin) < 0);
+    REFUSED(s2_bridge_burst_image(boot, 16u, NULL, 16u, cells, thin) < 0);
+    REFUSED(s2_bridge_burst_image(boot, 16u, image, 16u, NULL, thin) < 0);
+    REFUSED(s2_bridge_burst_image(boot, 16u, image, 16u, cells, NULL) < 0);
+    REFUSED(s2_bridge_burst_image(boot, 0u, image, 16u, cells, thin) < 0);
+    REFUSED(s2_bridge_burst_image(boot, 0x801u, image, 16u, cells, thin) < 0);
+    REFUSED(s2_bridge_burst_image(boot, 16u, image, 0u, cells, thin) < 0);
+    REFUSED(s2_bridge_burst_image(boot, 16u, image, img_max + 1u, cells, thin) < 0);
+
+    sim_reset();
+    assert(s2_bridge_burst_image(boot, 0x800u, image, img_max, cells, thin) == 0);
+    assert(g_req.cmd == FPVS_CMD_DSP_CTL && g_req.a0 == 0u && g_req.a1 == (uint32_t)TG_S2DSP_DSP_BURST_BOOT_BASE);
+    assert(s2_bridge_burst_check() == 0);
+    /* the last byte of each of its three parts */
+    const size_t last[3] = {
+        dev_shm_off((uint32_t)TG_S2DSP_DSP_BURST_BASE) + img_max - 1u,
+        dev_shm_off((uint32_t)TG_S2DSP_DSP_BURST_CELLS_BASE) + sizeof cells - 1u,
+        dev_shm_off((uint32_t)TG_S2DSP_DSP_BURST_THIN_BASE) + sizeof thin - 1u,
+    };
+    for (size_t i = 0; i < 3u; i++) {
+        g_dev_shm[last[i]] ^= 1u;
+        assert(s2_bridge_burst_check() == 1);
+        g_dev_shm[last[i]] ^= 1u;
+    }
+    assert(s2_bridge_burst_check() == 0);
 }
 
 static void test_dsp_maps_words(void) {
-    uint32_t maps[FPVOS_MAPS_WORDS];
-    memset(maps, 0, sizeof maps);
-    assert(s2_bridge_dsp_maps(NULL, FPVOS_MAPS_WORDS) == 0u);
-    assert(s2_bridge_dsp_maps(maps, FPVOS_MAPS_WORDS - 1u) == 0u);
-    sim_reset();
+    static uint32_t maps[FPVOS_MAPS_WORDS + 1];
+    for (size_t i = 0; i < FPVOS_MAPS_WORDS; i++) maps[i] = 0x30000000u + (uint32_t)i;
     usb_sysfs_standalone_ap();
+    REFUSED(s2_bridge_dsp_maps(NULL, FPVOS_MAPS_WORDS) == 0u);
+    REFUSED(s2_bridge_dsp_maps(maps, 0u) == 0u);
+    REFUSED(s2_bridge_dsp_maps(maps, FPVOS_MAPS_WORDS - 1u) == 0u);
+    REFUSED(s2_bridge_dsp_maps(maps, FPVOS_MAPS_WORDS + 1u) == 0u);
+    sim_reset();
     const uint32_t at = s2_bridge_dsp_maps(maps, FPVOS_MAPS_WORDS);
     assert(at == (uint32_t)TG_S2DSP_DSP_MAPS_BASE);
+    const size_t first = 4u * FPVOS_MAPS_FIRST;
+    assert(memcmp(g_dev_shm + dev_shm_off((uint32_t)TG_S2DSP_DSP_MAPS_BASE), maps, first) == 0);
+    assert(memcmp(g_dev_shm + dev_shm_off((uint32_t)TG_S2DSP_DSP_MAPS2_BASE), maps + FPVOS_MAPS_FIRST, 4u * FPVOS_MAPS_WORDS - first) == 0);
 }
 
 static void test_sched_and_rfc_arg_checks(void) {
-    s2_sched_cfg cfg;
-    memset(&cfg, 0, sizeof cfg);
-    uint32_t spi[2] = { 1u, 2u };
-    uint32_t desc[5] = { 1u, 2u, 3u, 4u, 5u };
-    cfg.spi_words = spi;
-    cfg.desc_words = desc;
-    cfg.spi_cnt = 1u;
-    assert(s2_bridge_sched_config(&cfg, NULL, 100) < 0);
-    cfg.spi_cnt = 2u;
-    cfg.desc_cnt = 4u;
-    assert(s2_bridge_sched_config(&cfg, NULL, 100) < 0);
-    cfg.desc_cnt = 5u;
-    cfg.flags = S2_SCHED_F_LIVE;
-    assert(s2_bridge_sched_config(&cfg, NULL, 100) < 0);
-
-    uint32_t spi_ok[4] = { 0 };
-    uint32_t desc_ok[6] = { 0 };
-    assert(s2_bridge_rfc_splice(0u, spi_ok, 1u, desc_ok, 5u, NULL, 100) < 0);
-    assert(s2_bridge_rfc_splice(0u, spi_ok, 65u, desc_ok, 5u, NULL, 100) < 0);
-    assert(s2_bridge_rfc_splice(0u, spi_ok, 2u, desc_ok, 4u, NULL, 100) < 0);
-
-    sim_reset();
+    uint32_t spi[65], desc[33], txdfe[2][36];
+    for (uint32_t i = 0; i < 65u; i++) spi[i] = 0x100u + i;
+    for (uint32_t i = 0; i < 33u; i++) desc[i] = 0x200u + i;
+    for (uint32_t i = 0; i < 72u; i++) txdfe[i / 36u][i % 36u] = 0x300u + i;
     usb_sysfs_standalone_ap();
-    g_rfc_reply_status = 1u;
+
+    s2_sched_cfg ok;
+    memset(&ok, 0, sizeof ok);
+    ok.period_q8 = 11u;
+    ok.lat_total = 12u;
+    ok.burst_ticks = 13u;
+    ok.spi_words = spi;
+    ok.desc_words = desc;
+    ok.spi_cnt = 2u;
+    ok.desc_cnt = 5u;
+    ok.slot_addr[0] = S2_TX_SLOT0;
+    ok.slot_addr[1] = S2_TX_SLOT1;
+    ok.slot_nsamp[0] = 1024u;
+    ok.slot_nsamp[1] = 2048u;
+    ok.txdfe[0] = txdfe[0];
+    ok.txdfe[1] = txdfe[1];
+    s2_sched_cfg cfg = ok;
+    REFUSED(s2_bridge_sched_config(NULL, NULL, 100) < 0);
+    cfg.spi_words = NULL;
+    REFUSED(s2_bridge_sched_config(&cfg, NULL, 100) < 0);
+    cfg = ok;
+    cfg.desc_words = NULL;
+    REFUSED(s2_bridge_sched_config(&cfg, NULL, 100) < 0);
+    cfg = ok;
+    cfg.spi_cnt = 1u;
+    REFUSED(s2_bridge_sched_config(&cfg, NULL, 100) < 0);
+    cfg.spi_cnt = 65u;
+    REFUSED(s2_bridge_sched_config(&cfg, NULL, 100) < 0);
+    cfg = ok;
+    cfg.desc_cnt = 4u;
+    REFUSED(s2_bridge_sched_config(&cfg, NULL, 100) < 0);
+    cfg.desc_cnt = 33u;
+    REFUSED(s2_bridge_sched_config(&cfg, NULL, 100) < 0);
+    for (int k = 0; k < 2; k++) { /* live, without one slot's descriptor */
+        cfg = ok;
+        cfg.flags = S2_SCHED_F_LIVE;
+        cfg.txdfe[k] = NULL;
+        REFUSED(s2_bridge_sched_config(&cfg, NULL, 100) < 0);
+    }
+
+    /* The words as sched_config() in dsp/m7/ap_fpvos.c takes them: 10, the SPI words, the descriptor, live 2 x 36 more */
+    for (int most = 0; most < 2; most++) {
+        const uint32_t ns = most ? 64u : 2u, nd = most ? 32u : 5u;
+        sim_reset();
+        cfg = ok;
+        cfg.spi_cnt = ns;
+        cfg.desc_cnt = nd;
+        cfg.flags = most ? S2_SCHED_F_LIVE : 0u;
+        assert(s2_bridge_sched_config(&cfg, NULL, 100) == 0 && g_reqs == 1u);
+        assert(g_req.cmd == FPVS_CMD_SCHED_CTL && g_req.a0 == FPVS_SCHED_OP_CONFIG);
+        assert(g_req.a1 == 4u * (10u + ns + nd + (most ? 72u : 0u)) && g_wrshm_got == g_req.a1);
+        const uint32_t head[10] = { cfg.flags, 11u, 12u, 13u, ns, nd, S2_TX_SLOT0, S2_TX_SLOT1, 1024u, 2048u };
+        for (size_t i = 0; i < 10u; i++) assert(pay_word(i) == head[i]);
+        assert(pay_word(10u) == 0x100u && pay_word(10u + ns - 1u) == 0x100u + ns - 1u);
+        assert(pay_word(10u + ns) == 0x200u && pay_word(10u + ns + nd - 1u) == 0x200u + nd - 1u);
+        for (uint32_t i = 0; most && i < 72u; i++) assert(pay_word(10u + ns + nd + i) == 0x300u + i);
+    }
+
+#define SPLICE_REFUSED(spi_at, ns, desc_at, nd) do { \
+    sim_reset(); \
+    g_rfc_reply_status = 1u; /* it would be taken for done */ \
+    assert(s2_bridge_rfc_splice(0u, spi_at, ns, desc_at, nd, NULL, 100) < 0); \
+    assert(g_usb_node_opens == 0 && g_reqs == 0u); \
+} while (0)
+    SPLICE_REFUSED(NULL, 2u, desc, 5u);
+    SPLICE_REFUSED(spi, 2u, NULL, 5u);
+    SPLICE_REFUSED(spi, 0u, desc, 5u);
+    SPLICE_REFUSED(spi, 1u, desc, 5u);
+    SPLICE_REFUSED(spi, 65u, desc, 5u);
+    SPLICE_REFUSED(spi, 2u, desc, 4u);
+    SPLICE_REFUSED(spi, 2u, desc, 33u);
+#undef SPLICE_REFUSED
+
     s2_rfc_splice_res out;
-    memset(&out, 0, sizeof out);
-    assert(s2_bridge_rfc_splice(0x80000011u, spi_ok, 4u, desc_ok, 6u, &out, 500) == 0);
-    assert(g_req.cmd == FPVS_CMD_RFC_SPLICE);
-    assert(g_req.a0 == (4u | (6u << 16)));
-    assert(g_req.a1 == 0x80000011u);
-    assert(out.status == 1u);
+    for (int most = 0; most < 2; most++) {
+        const uint32_t ns = most ? 64u : 2u, nd = most ? 32u : 5u;
+        sim_reset();
+        g_rfc_reply_status = 1u;
+        memset(&out, 0, sizeof out);
+        assert(s2_bridge_rfc_txdfe_splice(0x80000011u, spi, ns, desc, nd, most ? txdfe[0] : NULL, &out, 500) == 0);
+        assert(g_reqs == 1u && g_req.cmd == FPVS_CMD_RFC_SPLICE);
+        assert(g_req.a0 == (ns | (nd << 16) | (most ? 1u << 30 : 0u)));
+        assert(g_req.a1 == 0x80000011u);
+        assert(g_wrshm_got == 4u * (ns + nd + (most ? 36u : 0u)));
+        assert(pay_word(0u) == 0x100u && pay_word(ns - 1u) == 0x100u + ns - 1u);
+        assert(pay_word(ns) == 0x200u && pay_word(ns + nd - 1u) == 0x200u + nd - 1u);
+        for (uint32_t i = 0; most && i < 36u; i++) assert(pay_word(ns + nd + i) == 0x300u + i);
+        assert(out.status == 1u);
+    }
+    sim_reset(); /* answered, but not done */
+    assert(s2_bridge_rfc_splice(0u, spi, 2u, desc, 5u, &out, 500) < 0 && g_reqs == 1u);
 }
 
 static void test_tx_stage_bounds(void) {
-    static uint8_t iq[16];
-    assert(s2_bridge_tx_stage(NULL, 1u, 100) < 0);
-    assert(s2_bridge_tx_stage(iq, 0u, 100) < 0);
-    assert(s2_bridge_tx_stage(iq, S2_TX_MAX_SAMPLES + 1u, 100) < 0);
-    assert(s2_bridge_tx_stage_at(1u, iq, 4u, 100) < 0);
-    assert(s2_bridge_tx_stage_at(0x73100000u, iq, 3u, 100) < 0);
+    _Static_assert(S2_TX_MAX_SAMPLES == 25600u, "1.6667 ms at 15.36 MS/s");
+    static uint8_t iq[4 * (25600 + 1)];
+    const size_t all = 4u * 25600u;
+    for (size_t i = 0; i < sizeof iq; i++) iq[i] = (uint8_t)(i * 3u + (i >> 9) + 1u);
+    usb_sysfs_standalone_ap();
+    REFUSED(s2_bridge_tx_stage(NULL, 1u, 100) < 0);
+    REFUSED(s2_bridge_tx_stage(iq, 0u, 100) < 0);
+    REFUSED(s2_bridge_tx_stage(iq, 25601u, 100) < 0);
+    REFUSED(s2_bridge_tx_stage(iq, SIZE_MAX / 4u + 2u, 100) < 0); /* 4 bytes, if it wrapped round */
+    sim_reset();
+    assert(s2_bridge_tx_stage(iq, 1u, 100) == 0);
+    assert(g_reqs == 1u && g_req.cmd == FPVS_CMD_TX_STAGE && g_req.a0 == 0u && g_req.a1 == 4u);
+    sim_reset();
+    assert(s2_bridge_tx_stage(iq, 25600u, 100) == 0);
+    assert(g_reqs == 25u && g_req.a0 == 24u * 4096u && g_req.a1 == 4096u);
+    assert(memcmp(g_tx_mem, iq, all) == 0);
+
+    REFUSED(s2_bridge_tx_stage_at(S2_TX_SLOT0, NULL, 4u, 100) < 0);
+    REFUSED(s2_bridge_tx_stage_at(S2_TX_SLOT0, iq, 0u, 100) < 0);
+    for (uint32_t odd = 1u; odd < 4u; odd++) {
+        REFUSED(s2_bridge_tx_stage_at(S2_TX_SLOT0 + odd, iq, 4u, 100) < 0);
+        REFUSED(s2_bridge_tx_stage_at(S2_TX_SLOT0, iq, odd, 100) < 0);
+    }
+    sim_reset();
+    assert(s2_bridge_tx_stage_at(S2_TX_SLOT1, iq, 4u, 100) == 0);
+    assert(g_reqs == 1u && g_req.cmd == FPVS_CMD_TX_STAGE_AT && g_req.a0 == S2_TX_SLOT1 && g_req.a1 == 4u);
+    sim_reset(); /* a whole slot: six chunks of S2_DUPLEX_MAX_CHUNK and a rest */
+    assert(s2_bridge_tx_stage_at(S2_TX_SLOT1, iq, all, 100) == 0);
+    assert(g_reqs == 7u && g_req.a0 == S2_TX_SLOT1 + 6u * 16384u && g_req.a1 == all - 6u * 16384u);
+    assert(memcmp(g_dev_shm + dev_shm_off(S2_TX_SLOT1), iq, all) == 0);
 }
 
 static int test_slot_cb(const uint8_t slot[S2_FIQ_SLOT_BYTES], void *ctx) {
@@ -611,22 +799,39 @@ static int test_pull_cb(void *ctx, s2_duplex_pkt *pkt) {
 }
 
 static void test_stream_arg_checks(void) {
-    assert(s2_bridge_stream_fiq_cb(0u, 0u, NULL, NULL, NULL, NULL, 100) < 0);
-    assert(s2_bridge_stream_fiq_cb(0u, S2_FIQ_MAX_FRAMES + 1u,
-                                   (s2_fiq_slot_cb)(void *)1, NULL, NULL, NULL, 100) < 0);
-    uint8_t buf[S2_FIQ_SLOT_BYTES];
-    assert(s2_bridge_stream_fiq(0u, 1u, NULL, sizeof buf, NULL, 100) < 0);
-    assert(s2_bridge_stream_fiq(0u, 1u, buf, S2_FIQ_SLOT_BYTES - 1u, NULL, 100) < 0);
-    assert(s2_bridge_stream_duplex(0u, 0u, test_slot_cb, NULL, test_pull_cb, NULL, NULL, NULL, 100) < 0);
-    assert(s2_bridge_stream_duplex(0u, S2_DUPLEX_MAX_FRAMES + 1u,
-                                   test_slot_cb, NULL, test_pull_cb, NULL, NULL, NULL, 100) < 0);
-
-    sim_reset();
+    static uint8_t buf[S2_FIQ_SLOT_BYTES];
     usb_sysfs_standalone_ap();
-    g_usb_node_opens = 0;
-    assert(s2_bridge_stream_duplex(0u, S2_DUPLEX_CONTINUOUS,
-                                   test_slot_cb, NULL, test_pull_cb, NULL, NULL, NULL, 100) < 0);
-    assert(g_usb_node_opens > 0);
+    REFUSED(s2_bridge_stream_fiq_cb(0u, 1u, NULL, NULL, NULL, NULL, 100) < 0);
+    REFUSED(s2_bridge_stream_fiq_cb(0u, 0u, test_slot_cb, NULL, NULL, NULL, 100) < 0);
+    REFUSED(s2_bridge_stream_fiq_cb(0u, S2_FIQ_MAX_FRAMES + 1u, test_slot_cb, NULL, NULL, NULL, 100) < 0);
+    REFUSED(s2_bridge_stream_fiq_cb(0u, S2_DUPLEX_CONTINUOUS, test_slot_cb, NULL, NULL, NULL, 100) < 0);
+    REFUSED(s2_bridge_stream_fiq(0u, 1u, NULL, sizeof buf, NULL, 100) < 0);
+    REFUSED(s2_bridge_stream_fiq(0u, 0u, buf, sizeof buf, NULL, 100) < 0);
+    REFUSED(s2_bridge_stream_fiq(0u, 1u, buf, sizeof buf - 1u, NULL, 100) < 0);
+    REFUSED(s2_bridge_stream_fiq(0u, 2u, buf, sizeof buf, NULL, 100) < 0);
+    REFUSED(s2_bridge_stream_duplex(0u, 1u, NULL, NULL, test_pull_cb, NULL, NULL, NULL, 100) < 0);
+    REFUSED(s2_bridge_stream_duplex(0u, 1u, test_slot_cb, NULL, NULL, NULL, NULL, NULL, 100) < 0);
+    REFUSED(s2_bridge_stream_duplex(0u, 0u, test_slot_cb, NULL, test_pull_cb, NULL, NULL, NULL, 100) < 0);
+    REFUSED(s2_bridge_stream_duplex(0u, S2_DUPLEX_MAX_FRAMES + 1u,
+                                    test_slot_cb, NULL, test_pull_cb, NULL, NULL, NULL, 100) < 0);
+    REFUSED(s2_bridge_stream_duplex(0u, S2_DUPLEX_CONTINUOUS - 1u,
+                                    test_slot_cb, NULL, test_pull_cb, NULL, NULL, NULL, 100) < 0);
+
+    /* What is allowed goes to the device. It has no asynchronous transfers, so the stream fails after its answer;
+     * s2_loader_stream_urb_test.c has whole ones. */
+    static const uint32_t k_fiq[] = { 1u, S2_FIQ_MAX_FRAMES }, k_duplex[] = { 1u, S2_DUPLEX_MAX_FRAMES, S2_DUPLEX_CONTINUOUS };
+    for (size_t i = 0; i < sizeof k_fiq / sizeof k_fiq[0]; i++) {
+        sim_reset();
+        assert(s2_bridge_stream_fiq_cb(3u, k_fiq[i], test_slot_cb, NULL, NULL, NULL, 100) < 0);
+        assert(g_reqs == 1u && g_req.cmd == FPVS_CMD_STREAM_FIQ && g_req.a0 == 3u && g_req.a1 == k_fiq[i]);
+    }
+    sim_reset();
+    assert(s2_bridge_stream_fiq(0u, 1u, buf, sizeof buf, NULL, 100) < 0 && g_reqs == 1u);
+    for (size_t i = 0; i < sizeof k_duplex / sizeof k_duplex[0]; i++) {
+        sim_reset();
+        assert(s2_bridge_stream_duplex(3u, k_duplex[i], test_slot_cb, NULL, test_pull_cb, NULL, NULL, NULL, 100) < 0);
+        assert(g_reqs == 1u && g_req.cmd == FPVS_CMD_STREAM_DUPLEX && g_req.a0 == 3u && g_req.a1 == k_duplex[i]);
+    }
 }
 
 static void test_slot_wire_and_sched_tlm(void) {
@@ -736,9 +941,9 @@ static void test_read_shm_len_mismatch(void) {
 }
 
 static void test_l1c_stat_null(void) {
-    assert(s2_bridge_l1c_stat(NULL, 100) < 0);
-    sim_reset();
     usb_sysfs_standalone_ap();
+    REFUSED(s2_bridge_l1c_stat(NULL, 100) < 0);
+    sim_reset();
     for (uint32_t i = 0; i < 32u; i++) g_l1c_words[i] = 0x100u + i;
     s2_l1c_stat st;
     memset(&st, 0, sizeof st);
@@ -750,12 +955,10 @@ static void test_l1c_stat_null(void) {
     assert(st.ap_tx_err == 0x11fu);
 }
 
-static void test_tx_info_and_burst_helpers(void) {
-    assert(s2_bridge_tx_info(NULL, 100) < 0);
-    assert(s2_bridge_burst_check() < 0);
-    assert(s2_bridge_burst_sym0(NULL, 4u) == 0u);
-    sim_reset();
+static void test_tx_info(void) {
     usb_sysfs_standalone_ap();
+    REFUSED(s2_bridge_tx_info(NULL, 100) < 0);
+    sim_reset();
     s2_tx_info info;
     assert(s2_bridge_tx_info(&info, 500) == 0);
 }
@@ -768,6 +971,7 @@ int main(void) {
     char root[] = "/tmp/s2_loader_host_XXXXXX";
     assert(mkdtemp(root));
     assert(chdir(root) == 0);
+    sim_reset();
     test_load_plan_bounds();
     test_detect_region();
     test_usb_duplicate_devices();
@@ -791,7 +995,7 @@ int main(void) {
     test_sched_tlm_bridge_words();
     test_read_shm_len_mismatch();
     test_l1c_stat_null();
-    test_tx_info_and_burst_helpers();
+    test_tx_info();
     char cmd[80];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);
     assert(chdir("/") == 0 && system(cmd) == 0);
