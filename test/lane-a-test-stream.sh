@@ -15,3 +15,8 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude \
   service/ar8030_stream.c test/ar8030_stream_slices_test.c \
   -o /tmp/ar8030_stream_slices_test
 /tmp/ar8030_stream_slices_test
+
+cc -std=c11 -Wall -Wextra -Werror -Iinclude \
+  service/ar8030_stream.c test/ar8030_stream_edge_test.c \
+  -o /tmp/ar8030_stream_edge_test
+/tmp/ar8030_stream_edge_test

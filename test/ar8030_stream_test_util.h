@@ -107,6 +107,29 @@ static inline size_t ar8030_test_p_payload(uint8_t *pay, size_t cap) {
     return 11u;
 }
 
+/* Bytes in decoder AU if handle_unit ingests payload bytes pay[0..len) (00 00 01 scan). */
+static inline size_t ar8030_test_au_size_from_payload(const uint8_t *pay, size_t len) {
+    size_t total = 0u;
+    for (size_t at = 0u; at + 3u <= len; ) {
+        size_t i = at;
+        for (; i + 3u <= len; i++) {
+            if (pay[i] == 0u && pay[i + 1u] == 0u && pay[i + 2u] == 1u) break;
+        }
+        if (i + 3u > len) break;
+        size_t next = i + 3u;
+        for (; next + 3u <= len; next++) {
+            if (pay[next] == 0u && pay[next + 1u] == 0u && pay[next + 2u] == 1u) break;
+        }
+        const size_t end = (next + 3u > len) ? len : next;
+        size_t body = end - i - 3u;
+        const size_t base = i + 3u;
+        while (body > 0u && pay[base + body - 1u] == 0u) body--;
+        total += 4u + body;
+        at = end;
+    }
+    return total;
+}
+
 static inline size_t ar8030_test_slice_payload(uint8_t *pay, size_t cap, int first_slice, int idr) {
     if (cap < 11u) return 0u;
     pay[0] = 0;

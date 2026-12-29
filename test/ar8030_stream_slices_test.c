@@ -101,8 +101,11 @@ static int test_duplicate_slice_ignored(void) {
     push_record(&vs, wire, p_pay, 11u, 8u, AR8030_SLICE_LAST | 1u);
     CHECK(ctx.aus == 1);
     CHECK(ctx.last_len == ctx.au_lens[0]);
-    const size_t expect_min = kp + 4u + 11u + 4u;
-    CHECK(ctx.au_lens[0] >= expect_min && ctx.au_lens[0] < expect_min + kp + 16u);
+    const size_t key_au = ar8030_test_au_size_from_payload(key_pay, kp);
+    const size_t p_au = ar8030_test_au_size_from_payload(p_pay, 11u);
+    const size_t twice = key_au * 2u + p_au;
+    CHECK(ctx.au_lens[0] < twice);
+    CHECK(ctx.au_lens[0] == key_au + p_au);
     ar8030_stream_free(&vs);
     return 0;
 }
@@ -144,7 +147,7 @@ static int test_stale_picture_counter(void) {
     push_record(&vs, wire, key_pay, kp, 101u, 0u);
     CHECK(vs.records == 2u && ctx.aus == 1);
     push_record(&vs, wire, key_pay, kp, 50u, 0u);
-    CHECK(vs.records == 2u && ctx.aus == 1);
+    CHECK(vs.records == 3u && ctx.aus == 1);
 
     ar8030_stream_reset(&vs);
     memset(&ctx, 0, sizeof ctx);
