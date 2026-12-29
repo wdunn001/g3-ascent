@@ -229,7 +229,8 @@ static void fuzz_pair(void) {
 static void regression_pair(void) {
     uint8_t g[4], a[4];
     int hg, ha;
-    FILE *f = fmemopen((void *)"ground aabbccdd\nair 11223344\n", 31, "r");
+    static const char body_pair_ok[] = "ground aabbccdd\nair 11223344\n";
+    FILE *f = fmemopen((void *)body_pair_ok, sizeof body_pair_ok - 1u, "r");
     assert(f);
     fpvos_join_pair_read(f, "/no/such", 0, g, a, &hg, &ha);
     fclose(f);
@@ -341,9 +342,10 @@ int main(void) {
     fpvos_join_parse_hit_reset();
     regression_pair();
     regression_argv();
-    fpvos_join_parse_hit_reset();
     coverage_pair();
     coverage_argv();
+    /* Prove deep paths are reached by fuzz rounds, not by hand-written vectors. */
+    fpvos_join_parse_hit_reset();
     for (unsigned i = 0; i < PAIR_ROUNDS; i++) fuzz_pair();
     for (unsigned i = 0; i < ROUNDS; i++) fuzz_argv();
     const fpvos_join_parse_hit *h = fpvos_join_parse_hits();
