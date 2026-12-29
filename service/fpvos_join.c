@@ -35,6 +35,7 @@
 #include "fpvos_reply.h"
 #include "fpvos_osd_link.h"
 #include "fpvos_fall.h"
+#include "fpvos_join_reader.h"
 #include "fpvos_peek.h"
 #include "fpvos_rx.h"
 #include "fpvos_video.h"
@@ -202,6 +203,7 @@ typedef struct {
     uint32_t         ring_n, ring_head, ring_on;
     int              ring_bad;      /* FPVOS_JOIN_RING_BAD=N: record only once N % of a second's blocks fail */
     int              ring_waits, ring_runs; /* for that; since they did (the first ring_n slots are kept) */
+    pthread_mutex_t  ring_mu;
     int              probe_mcs;     /* FPVOS_JOIN_PROBE=MCS (bench): ask for a rate we cannot read, record samples, go back */
     int              probe;         /* PROBE_* */
     int              wide_req;      /* under a_mu: 2 = tell the bridge to take 22.4 MS/s, 3 = 44.8, 1 = back */
@@ -214,12 +216,7 @@ typedef struct {
     uint32_t         burst_head[16]; /* of the last slot from a wide link, and when it came; __atomic */
     uint32_t         burst_bend;     /* FPVOS_BURST_BEND of it */
     uint64_t         burst_us;
-    struct {                    /* a session's samples (fpvos_peek.h) on their way to a file; head, tail, full: __atomic */
-        uint8_t *slots;
-        uint32_t head, tail, full, n[2]; /* the air unit is at full power; how many are written: low, full */
-        uint32_t jumps;                  /* bursts that got louder within */
-        FILE    *f, *jf;
-    } peek;
+    fpvos_join_peek_q peek;
     struct {                    /* bursts of a wide link that stay away: USB thread; `over`, `told`: __atomic */
         uint32_t n, at, mhz, finds, low, high, gain[2], over, told;
         int32_t  step;          /* the carrier before it */
@@ -579,7 +576,11 @@ static void *join_rx_worker(void *arg) {
         pthread_mutex_lock(&c->rx_mu);
         (void)fpvos_rx_push_slot_at(c->rx, slot, arrival);
         static fpvos_rx_order o;
-        while (c->order_head - __atomic_load_n(&c->order_tail, __ATOMIC_ACQUIRE) < JOIN_ORDERS && fpvos_rx_next_order(c->rx, &o)) {
+        for (;;) {
+            pthread_mutex_lock(&c->a_mu);
+            const int room = c->order_head - c->order_tail < (int)JOIN_ORDERS;
+            pthread_mutex_unlock(&c->a_mu);
+            if (!room || !fpvos_rx_next_order(c->rx, &o)) break;
             pthread_mutex_lock(&c->a_mu);
             c->orders[c->order_head++ % JOIN_ORDERS] = o;
             pthread_mutex_unlock(&c->a_mu);
@@ -611,26 +612,23 @@ static void join_enqueue(join_ctx *c, const uint8_t *slot) {
 }
 
 /* FPVOS_JOIN_RING=FILE: stop the ring once FILE.stop exists (or at exit) and write it, oldest slot first. */
+static fpvos_join_iq_ring join_ring_view(join_ctx *c) {
+    fpvos_join_iq_ring r = { .iqring = c->iqring, .ring_n = c->ring_n, .ring_head = &c->ring_head, .ring_on = &c->ring_on,
+                             .ring_runs = &c->ring_runs, .ring_mu = &c->ring_mu, .ring_path = c->ring_path, .probe_width = c->probe_width };
+    return r;
+}
+
 static void join_ring_flush(join_ctx *c, const char *why) {
-    if (!c->iqring || !__atomic_exchange_n(&c->ring_on, 0u, __ATOMIC_ACQ_REL)) return;
-    usleep(5000); /* let an in-flight slot copy finish */
-    uint32_t head = __atomic_load_n(&c->ring_head, __ATOMIC_ACQUIRE);
-    uint32_t n = head < c->ring_n ? head : c->ring_n;
-    FILE *f = fopen(c->ring_path, "wb");
-    if (f) {
-        for (uint32_t i = 0; i < n; i++)
-            (void)fwrite(c->iqring + (size_t)((head - n + i) % c->ring_n) * S2_FIQ_SLOT_BYTES, 1,
-                         S2_FIQ_SLOT_BYTES, f);
-        fclose(f);
-    }
-    printf("join: ring (%s): wrote %u of %u slots to %s\n", why, n, head, c->ring_path);
+    if (!c->iqring) return;
+    fpvos_join_iq_ring ring = join_ring_view(c);
+    (void)fpvos_join_iq_ring_flush(&ring, why);
     fflush(stdout);
 }
 
 /* Have the DSP send samples again, and keep the first ring_n slots of them. */
 static void join_ring_begin(join_ctx *c) {
     c->ring_waits = 0;
-    c->ring_runs = 1;
+    __atomic_store_n(&c->ring_runs, 1, __ATOMIC_RELEASE);
     pthread_mutex_lock(&c->rx_mu);
     fpvos_rx_use_bins(c->rx, FPVOS_RX_SAMPLES);
     pthread_mutex_unlock(&c->rx_mu);
@@ -639,8 +637,8 @@ static void join_ring_begin(join_ctx *c) {
 
 /* The ring is full: the DSP goes on as before. */
 static void join_ring_end(join_ctx *c) {
-    if (c->ring_runs != 1 || __atomic_load_n(&c->ring_head, __ATOMIC_ACQUIRE) < c->ring_n) return;
-    c->ring_runs = 2;
+    fpvos_join_iq_ring ring = join_ring_view(c);
+    if (!fpvos_join_iq_ring_mark_full(&ring)) return;
     printf("join: recorded %u slots, to be written at the end\n", c->ring_n);
     pthread_mutex_lock(&c->rx_mu);
     fpvos_rx_use_bins(c->rx, c->use_bins);
@@ -1114,7 +1112,6 @@ static void join_gap_report(join_ctx *c) {
 
 /* Every 50 ms in a session: the samples to the run folder, for whoever looks into a flight. At most 10 MB; a session's
  * file takes the place of the last one's with its first samples. */
-#define PEEK_QUEUE 64u
 #define PEEK_LOW   150u
 #define PEEK_FULL  1100u
 #define PEEK_JUMPS 200u  /* whole slots, 2 MB, in a file of their own */
@@ -1153,7 +1150,7 @@ static void join_peek_write(join_ctx *c) {
         return;
     }
     const uint32_t head = __atomic_load_n(&c->peek.head, __ATOMIC_ACQUIRE);
-    for (; c->peek.tail != head; __atomic_store_n(&c->peek.tail, c->peek.tail + 1u, __ATOMIC_RELEASE)) {
+    for (; c->peek.tail != head; fpvos_join_peek_tail_advance(&c->peek, c->peek.tail + 1u)) {
         const uint32_t *s = (const uint32_t *)(const void *)(c->peek.slots + (size_t)(c->peek.tail % PEEK_QUEUE) * FPVOS_BURST_SLOT);
         const uint32_t *jump = fpvos_jump_there(s);
         if (jump) {
@@ -1177,19 +1174,7 @@ static void join_peek_write(join_ctx *c) {
 }
 /* USB thread: word 3, the bridge's clock, gives way to what is known of the power */
 static void join_peek_slot(join_ctx *c, const uint8_t *slot) {
-    uint8_t *q = __atomic_load_n(&c->peek.slots, __ATOMIC_ACQUIRE);
-    const int jump = fpvos_jump_there((const uint32_t *)(const void *)slot) != NULL;
-    if (!q || !(jump || fpvos_peek_there((const uint32_t *)(const void *)slot)) || c->peek.head - __atomic_load_n(&c->peek.tail, __ATOMIC_ACQUIRE) >= PEEK_QUEUE) return;
-    q += (size_t)(c->peek.head % PEEK_QUEUE) * FPVOS_BURST_SLOT;
-    if (jump) {
-        memcpy(q, slot, FPVOS_BURST_SLOT);
-    } else {
-        memcpy(q, slot, FPVOS_PEEK_FILE_TLM);
-        memcpy(q + FPVOS_PEEK_FILE_TLM, slot + FPVOS_BURST_SLOT_TLM, FPVOS_PEEK_FILE - FPVOS_PEEK_FILE_TLM);
-    }
-    const uint32_t full = __atomic_load_n(&c->peek.full, __ATOMIC_RELAXED);
-    memcpy(q + 12u, &full, sizeof full);
-    __atomic_store_n(&c->peek.head, c->peek.head + 1u, __ATOMIC_RELEASE);
+    fpvos_join_peek_produce(&c->peek, slot);
 }
 
 static int join_fiq_cb(const uint8_t *slot, void *ctx) {
@@ -1233,12 +1218,9 @@ static int join_fiq_cb(const uint8_t *slot, void *ctx) {
         join_fall_slot(c, slot);
         join_peek_slot(c, slot);
     }
-    if (__atomic_load_n(&c->ring_on, __ATOMIC_ACQUIRE) && len != S2_FIQ_BINS_BYTES && len != S2_FIQ_WORDS_BYTES &&
-        len != S2_FIQ_SEEK_BYTES && len != S2_FIQ_BURST_BYTES && (c->probe_width < 20 || wide) &&
-        !(c->ring_runs && c->ring_head >= c->ring_n)) {
-        uint32_t h = c->ring_head;
-        memcpy(c->iqring + (size_t)(h % c->ring_n) * S2_FIQ_SLOT_BYTES, slot, S2_FIQ_SLOT_BYTES);
-        __atomic_store_n(&c->ring_head, h + 1u, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&c->ring_on, __ATOMIC_ACQUIRE)) {
+        fpvos_join_iq_ring ring = join_ring_view(c);
+        fpvos_join_iq_ring_slot(&ring, slot, len, wide);
     }
     if (__atomic_load_n(&c->dump_left, __ATOMIC_ACQUIRE) != 0u) { /* tmpfs append: ~64 KB memcpy */
         if (!c->dump_f) c->dump_f = fopen(c->dump_path, "ab");
@@ -2337,6 +2319,7 @@ int cmd_join(int argc, char **argv) {
     pthread_mutex_init(&c->s_mu, NULL);
     pthread_mutex_init(&c->a_mu, NULL);
     pthread_mutex_init(&c->au_mu, NULL);
+    pthread_mutex_init(&c->ring_mu, NULL);
     pthread_cond_init(&c->au_cv, NULL);
     c->burst = calloc(1u, FPVOS_SLOT_MSG_AT);
     c->rxq = malloc((size_t)JOIN_RXQ_SLOTS * S2_FIQ_SLOT_BYTES);
@@ -2787,6 +2770,7 @@ int cmd_join(int argc, char **argv) {
     pthread_cond_destroy(&c->q_cv);
     pthread_mutex_destroy(&c->s_mu);
     pthread_mutex_destroy(&c->a_mu);
+    pthread_mutex_destroy(&c->ring_mu);
     if (c->session) rc = c->end;
     free(c);
     return rc;
