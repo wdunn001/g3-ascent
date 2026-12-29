@@ -77,7 +77,8 @@ static void test_symbol0_autoscale(void) {
     CHECK(st.num[FPVOS_BURST_UP] < 0);
 }
 
-/* Loud jump: pilot size triggers /8 weight; pilot sum slot still recorded (FPVOS_BURST_SUMS + 4*d). */
+/* Twice as loud from the middle of data symbol 5 on: the pilots' sum of symbol 6 says so (FPVOS_BURST_SUMS + 4 * d). Its weight goes by the
+ * power, 4 times, and is an eighth of that as it has more than twice what it should (docs/status.md): half of what it was. */
 static void test_loud_step_reduces_weight_not_pilots(void) {
     static ar8030_burst_tables t;
     static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES];
@@ -105,8 +106,9 @@ static void test_loud_step_reduces_weight_not_pilots(void) {
         ar8030_burst_symbol(&t, &st, turns, k, row);
     }
     for (int i = 0; i < t.tones; i++) e_control += abs(st.soft[0][sL][i]) + abs(st.soft[1][sL][i]);
+    const int64_t re0 = st.num[FPVOS_BURST_SUMS + 4 * d_loud + 0], im0 = st.num[FPVOS_BURST_SUMS + 4 * d_loud + 1];
 
-    burst_test_louder = 3.0;
+    burst_test_louder = 2.0;
     burst_test_from = LEAD + (int)((3.0 + 5.5) * t.symbol);
     CHECK(burst_test_make(&t, 6, 1, 14.0, carrier, 200.0, 31u, x, sent) > LEAD);
     burst_test_louder = 1.0;
@@ -120,10 +122,13 @@ static void test_loud_step_reduces_weight_not_pilots(void) {
     for (int i = 0; i < t.tones; i++) {
         e_loud += abs(st.soft[0][sL][i]) + abs(st.soft[1][sL][i]);
     }
-    CHECK(st.num[FPVOS_BURST_SUMS + 4 * d_loud + 0] != 0 || st.num[FPVOS_BURST_SUMS + 4 * d_loud + 1] != 0);
+    const int64_t re1 = st.num[FPVOS_BURST_SUMS + 4 * d_loud + 0], im1 = st.num[FPVOS_BURST_SUMS + 4 * d_loud + 1];
+    const int64_t size0 = re0 * re0 + im0 * im0, size1 = re1 * re1 + im1 * im1;
+    printf("loud-step soft energy control=%d loud=%d, pilots' power times %.2f\n", e_control, e_loud, (double)size1 / (double)(size0 ? size0 : 1));
+    CHECK(size0 > 0);
+    CHECK(4 * size1 > 9 * size0 && 4 * size1 < 25 * size0); /* 1.5 to 2.5 times the size */
     CHECK(e_loud > 0 && e_control > 0);
-    CHECK(e_loud < e_control);
-    printf("loud-step soft energy control=%d loud=%d\n", e_control, e_loud);
+    CHECK(4 * e_loud < 3 * e_control);
 }
 
 /* Single muted data symbol (burst_test_moving gone>=0): burst continues; second half decodes. */

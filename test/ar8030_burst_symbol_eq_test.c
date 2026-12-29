@@ -1,13 +1,17 @@
 /*
- * ar8030_burst_symbol_eq_test.c — symbol_eq loud-jump gate/scale rules.
+ * ar8030_burst_symbol_eq_test.c — which louder symbols count for an eighth (docs/status.md, "A signal that gets louder within a
+ * burst"): with one weight an antenna each one of twice the power it should have, with the combining tone by tone only the one
+ * the jump happens in.
  *
- * symbol_eq expects per-tone MRC-combined rows (ar8030_burst.h); synthesize coherent pilots here
- * rather than feeding pre-channel FFT rows from burst_test_row().
+ * The rows are made by hand, so that every number can be worked out on paper. m = 2, 48 pilots, all of them +-PILOT and real:
+ *   sum / 16 m    = 48 * 5334 / 32 = 8001, its square SIZE = 64016001, half of that 32008000
+ *   DUE           = 4000: such a symbol has 4 times the power it should have
+ *   SHIFT         = -1: what the header makes of that DUE: 1.5 * DUE^2 / 2^10 = 23437 is in 2^14 .. 2^15
+ *   weight        = SIZE / 2^10 = 62515, more than 15 bits: halved once. In doubt: / 8 = 7814, which fits. So a quarter of the other.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include "ar8030_burst.h"
-#include "ar8030_rx_wide.h"
 
 #include <signal.h>
 #include <stdio.h>
@@ -20,8 +24,6 @@ static void hang_fail(int sig) {
     _exit(124);
 }
 
-enum { L = AR8030_LDPC_N, LEAD = 2048, LEN = LEAD + 27 * 2176 + 512, WORDS = AR8030_BURST_WORDS };
-
 #define CHECK(c)                                                                                   \
     do {                                                                                           \
         if (!(c)) {                                                                                \
@@ -30,114 +32,171 @@ enum { L = AR8030_LDPC_N, LEAD = 2048, LEN = LEAD + 27 * 2176 + 512, WORDS = AR8
         }                                                                                          \
     } while (0)
 
-int  burst_test_make(const ar8030_burst_tables *t, int mcs, int which, double snr_db, double carrier, double loud, uint32_t seed,
-                    ar8030_ci16 (*x)[2], uint8_t (*sent)[L]);
-void burst_test_turns(double carrier, double loud, const int32_t w[2][2], int symbol, uint32_t *turns, ar8030_ci16 dc[2]);
+enum { PILOT = 5334, POINT = 1333, SUM = 48 * PILOT, SIZE = 8001 * 8001, DUE = 4000, POWER = 170 };
 
-static int32_t soft_energy(const ar8030_burst_state *st, int k) {
-    const int s = (k - 3) % FPVOS_BURST_HALF;
-    int32_t e = 0;
-    for (int p = 0; p < 2; p++)
-        for (int i = 0; i < AR8030_BURST_TONES; i++) e += abs(st->soft[p][s][i]);
-    return e;
+static ar8030_burst_tables g_tab;
+static ar8030_burst_state  g_st;
+
+/* The header's part of the state, as if it had been heard */
+static void state(int due, uint32_t was) {
+    memset(&g_st, 0, sizeof g_st);
+    g_st.num[FPVOS_BURST_RATE] = 1; /* MCS 6 */
+    g_st.num[FPVOS_BURST_DUE] = due;
+    g_st.num[FPVOS_BURST_SHIFT] = -1;
+    g_st.num[FPVOS_BURST_LESS] = 32767;
+    for (int i = 0; i < g_tab.tones; i++) {
+        g_st.power[i] = POWER;
+        g_st.h[i] = (ar8030_ci16){ 16384, 0 }; /* a half: ar8030_burst_symbol() only */
+    }
+    g_st.was = was;
 }
 
-/* Build a combined row with a strong, signed pilot sum (already equalized). */
-static void loud_eq_row(const ar8030_burst_tables *t, int k, int scale, ar8030_ci16 *row) {
-    const int d = k - 3, np = t->m * FPVOS_BURST_PILOTS;
-    for (int i = 0; i < t->tones; i++) row[i] = (ar8030_ci16){ (int16_t)(64 * scale), (int16_t)(32 * scale) };
-    for (int j = 0; j < np; j++) {
-        const int at = t->pilots[d][j], sgn = t->signs[d][j];
-        row[at] = (ar8030_ci16){ (int16_t)(sgn * 5000 * scale), (int16_t)(sgn * 3800 * scale) };
+static void make_row(int k, int pilot, int point, ar8030_ci16 *row) {
+    const int d = k - 3;
+    for (int i = 0; i < g_tab.tones; i++) row[i] = (ar8030_ci16){ (int16_t)(i % 3 ? point : -point), (int16_t)(i % 5 ? point : -point) };
+    for (int j = 0; j < 2 * FPVOS_BURST_PILOTS; j++) row[g_tab.pilots[d][j]] = (ar8030_ci16){ (int16_t)(g_tab.signs[d][j] * pilot), 0 };
+}
+
+/* The first pilot's size after symbol k: 325 with the full weight, 81 in doubt (rounded down, so one more if it is negative) */
+static int pilot_after(int k, const ar8030_ci16 *row) { return abs(row[g_tab.pilots[k - 3][0]].i); }
+static int in_doubt(int k, const ar8030_ci16 *row) {
+    const int size = pilot_after(k, row);
+    CHECK(size == 325 || size == 326 || size == 81 || size == 82);
+    return size < 100;
+}
+
+static int doubted(int k, int due, uint32_t was) {
+    ar8030_ci16 row[AR8030_BURST_TONES];
+    state(due, was);
+    make_row(k, PILOT, POINT, row);
+    ar8030_burst_symbol_eq(&g_tab, &g_st, k, row);
+    CHECK(g_st.was == (uint32_t)SIZE);
+    return in_doubt(k, row);
+}
+
+/* The numbers of a symbol: the pilots' sum, that as used (doubled once to be over 13 bits), how often it was doubled */
+static void test_sums(void) {
+    for (int k = 3; k < 27; k++) {
+        const int32_t *of = g_st.num + FPVOS_BURST_SUMS + 4 * (k - 3);
+        (void)doubted(k, DUE, 0u);
+        CHECK(of[0] == SUM && of[1] == 0 && of[2] == 2 * 8001 && of[3] == 1);
+        for (int i = FPVOS_BURST_SUMS; i < FPVOS_BURST_NUM_WORDS; i++) /* no other symbol's */
+            if (i / 4 != (FPVOS_BURST_SUMS + 4 * (k - 3)) / 4) CHECK(g_st.num[i] == 0);
     }
 }
 
-static int32_t mag16(ar8030_ci16 z) { return abs(z.i) + abs(z.q); }
+/* Twice the power it should have, and twice the one before, both to the unit */
+static void test_gate(void) {
+    CHECK(doubted(10, DUE, 0u));
+    CHECK(doubted(10, DUE, SIZE / 2));
+    CHECK(!doubted(10, DUE, SIZE / 2 + 1));
+    CHECK(!doubted(10, DUE, SIZE));
+    CHECK(!doubted(10, DUE, UINT32_MAX));
+    CHECK(doubted(10, 5657, 0u));  /* 5657^2 = 32001649 <= 32008000 */
+    CHECK(!doubted(10, 5658, 0u)); /* 5658^2 = 32012964 */
+    CHECK(doubted(3, DUE, UINT32_MAX));  /* before a burst's first there is none: what is there is the last burst's */
+    CHECK(!doubted(4, DUE, SIZE));
+    CHECK(!doubted(15, DUE, SIZE)); /* the second half's first has one before it */
+    CHECK(!doubted(26, DUE, SIZE));
+}
 
-static void test_symbol_eq_loud_gate_and_scaling(void) {
-    static ar8030_burst_tables t;
-    static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES], src[AR8030_BURST_TONES], buf[AR8030_BURST_TONES];
-    static uint8_t sent[2 * WORDS][L];
-    static ar8030_burst_state seeded, st;
-    const int32_t w[2][2] = { { 16384, 0 }, { 0, 0 } };
-    uint32_t turns[FPVOS_BURST_TURN_WORDS];
-    ar8030_ci16 dc[2];
-    int sym0, k = 10, pilot;
-    int16_t soft_mid[2][AR8030_BURST_TONES], soft_plateau[2][AR8030_BURST_TONES];
-    ar8030_ci16 row_mid[AR8030_BURST_TONES], row_plateau[AR8030_BURST_TONES];
-    int32_t m_doubt, m_plateau;
-    uint32_t size;
-    const int slot = (k - 3) % FPVOS_BURST_HALF;
-
-    CHECK(ar8030_burst_tables_make(&t, 2) == 0);
-    sym0 = LEAD + 8 + t.fft / 32;
-    CHECK(burst_test_make(&t, 6, 0, 28.0, 0.0, 300.0, 41u, x, sent) > LEAD);
-    burst_test_turns(0.0, 300.0, w, t.symbol, turns, dc);
-    memset(&seeded, 0, sizeof seeded);
-    for (int ki = 0; ki < 3; ki++) {
-        ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + ki * t.symbol, row);
-        ar8030_burst_symbol(&t, &seeded, turns, ki, row);
+/* In doubt everything is a quarter here, the points, the borders and the soft values: which side of a border a point is on stays */
+static void test_scaled_alike(void) {
+    static int16_t soft[6][AR8030_BURST_TONES];
+    ar8030_ci16 full[AR8030_BURST_TONES], less[AR8030_BURST_TONES];
+    const int k = 10, s = k - 3;
+    int64_t all = 0, some = 0;
+    make_row(k, PILOT, POINT, full);
+    memcpy(less, full, sizeof less);
+    state(DUE, SIZE);
+    ar8030_burst_symbol_eq(&g_tab, &g_st, k, full);
+    for (int p = 0; p < 6; p++) memcpy(soft[p], g_st.soft[p][s], sizeof soft[p]);
+    state(DUE, 0u);
+    ar8030_burst_symbol_eq(&g_tab, &g_st, k, less);
+    CHECK(!in_doubt(k, full) && in_doubt(k, less));
+    for (int i = 0; i < g_tab.tones; i++) {
+        CHECK(abs(4 * less[i].i - full[i].i) <= 4 && abs(4 * less[i].q - full[i].q) <= 4);
+        for (int a = 0; a < 2; a++) {
+            const int now = g_st.soft[a][s][i], was = soft[a][i];
+            CHECK((now > 0) == (was > 0) && (now < 0) == (was < 0));
+            CHECK((g_st.soft[2 + a][s][i] > 0) == (soft[2 + a][i] > 0));
+            all += abs(was), some += abs(now);
+        }
     }
-    CHECK(seeded.num[FPVOS_BURST_DUE] > 0);
-    CHECK(seeded.num[FPVOS_BURST_RATE] > 0);
-    for (int i = 0; i < t.tones; i++) CHECK(seeded.power[i] > 0);
-    /* Keep gate-on deterministic: this test targets the previous-size rule and shared scaling rule. */
-    seeded.num[FPVOS_BURST_DUE] = 1;
-    /* Keep scaled below the renormalization loop so the doubt path's shift change is observable. */
-    seeded.num[FPVOS_BURST_SHIFT] = 0;
-    loud_eq_row(&t, k, 2, src);
-    pilot = t.pilots[k - 3][0];
+    for (int j = 0; j < 2 * FPVOS_BURST_PILOTS; j++) CHECK(soft[2][g_tab.pilots[s][j]] > 0); /* these are over it, the others not */
+    CHECK(some > 0 && 3 * some < all && 5 * some > all);
+}
 
-    memcpy(buf, src, sizeof buf);
-    memcpy(&st, &seeded, sizeof st);
-    st.was = 0u;
-    ar8030_burst_symbol_eq(&t, &st, k, buf);
-    size = st.was;
-    CHECK(size > 0u);
-
-    /* 1x..2x rise must not be doubted: results match plateau exactly. */
-    memcpy(buf, src, sizeof buf);
-    memcpy(&st, &seeded, sizeof st);
-    st.was = size * 3u / 4u;
-    ar8030_burst_symbol_eq(&t, &st, k, buf);
-    memcpy(row_mid, buf, sizeof row_mid);
-    memcpy(soft_mid[0], st.soft[0][slot], sizeof soft_mid[0]);
-    memcpy(soft_mid[1], st.soft[1][slot], sizeof soft_mid[1]);
-
-    memcpy(buf, src, sizeof buf);
-    memcpy(&st, &seeded, sizeof st);
-    st.was = size;
-    ar8030_burst_symbol_eq(&t, &st, k, buf);
-    memcpy(row_plateau, buf, sizeof row_plateau);
-    memcpy(soft_plateau[0], st.soft[0][slot], sizeof soft_plateau[0]);
-    memcpy(soft_plateau[1], st.soft[1][slot], sizeof soft_plateau[1]);
-    for (int i = 0; i < t.tones; i++) {
-        CHECK(row_mid[i].i == row_plateau[i].i && row_mid[i].q == row_plateau[i].q);
-        CHECK(soft_mid[0][i] == soft_plateau[0][i] && soft_mid[1][i] == soft_plateau[1][i]);
+/* Quiet, then louder and so to the end: one symbol in doubt, or with one weight an antenna all of them */
+static void test_jump(void) {
+    static const uint32_t turns[FPVOS_BURST_TURN_WORDS]; /* a data symbol does not need them */
+    ar8030_ci16 row[AR8030_BURST_TONES];
+    state(DUE, 0u);
+    for (int k = 3; k < 27; k++) {
+        const int loud = k >= 10;
+        make_row(k, loud ? PILOT : PILOT / 2, loud ? POINT : POINT / 2, row);
+        ar8030_burst_symbol_eq(&g_tab, &g_st, k, row);
+        if (loud) CHECK(in_doubt(k, row) == (k == 10));
+        else CHECK(pilot_after(k, row) > 100);
     }
+    state(DUE, 0u);
+    for (int k = 3; k < 27; k++) {
+        const int loud = k >= 10;
+        make_row(k, loud ? 2 * PILOT : PILOT, loud ? 2 * POINT : POINT, row); /* the channel halves them */
+        ar8030_burst_symbol(&g_tab, &g_st, turns, k, row);
+        if (loud) CHECK(in_doubt(k, row));
+        else CHECK(pilot_after(k, row) > 100);
+    }
+}
 
-    /* A doubted symbol is scaled with its borders/limit, so transformed samples are reduced too. */
-    memcpy(buf, src, sizeof buf);
-    memcpy(&st, &seeded, sizeof st);
-    st.was = 0u;
-    ar8030_burst_symbol_eq(&t, &st, k, buf);
-    CHECK(soft_energy(&st, k) > 0);
-    m_doubt = mag16(buf[pilot]);
+/* A symbol that is not there says nothing, and the next one of the usual size is taken as if nothing had been */
+static void test_lost_and_back(void) {
+    static int16_t soft[6][AR8030_BURST_TONES];
+    ar8030_ci16 row[AR8030_BURST_TONES], kept[AR8030_BURST_TONES];
+    state(DUE, 0u);
+    make_row(12, PILOT / 2, POINT / 2, kept);
+    g_st.was = 4000u * 4000u;
+    ar8030_burst_symbol_eq(&g_tab, &g_st, 12, kept);
+    for (int p = 0; p < 6; p++) memcpy(soft[p], g_st.soft[p][9], sizeof soft[p]);
 
-    memcpy(buf, src, sizeof buf);
-    memcpy(&st, &seeded, sizeof st);
-    st.was = size;
-    ar8030_burst_symbol_eq(&t, &st, k, buf);
-    CHECK(soft_energy(&st, k) > 0);
-    m_plateau = mag16(buf[pilot]);
+    state(DUE, 0u);
+    g_st.was = 4000u * 4000u;
+    memset(g_st.soft, 0x55, sizeof g_st.soft);
+    memset(row, 0, sizeof row);
+    ar8030_burst_symbol_eq(&g_tab, &g_st, 11, row);
+    CHECK(g_st.was == 0u);
+    for (int p = 0; p < 6; p++) for (int i = 0; i < g_tab.tones; i++) CHECK(g_st.soft[p][8][i] == 0);
+    make_row(12, PILOT / 2, POINT / 2, row);
+    ar8030_burst_symbol_eq(&g_tab, &g_st, 12, row);
+    for (int i = 0; i < g_tab.tones; i++) {
+        CHECK(row[i].i == kept[i].i && row[i].q == kept[i].q);
+        for (int p = 0; p < 6; p++) CHECK(g_st.soft[p][9][i] == soft[p][i]);
+    }
+}
 
-    CHECK(m_doubt < m_plateau);
+/* The header symbols are not its business: nothing changes */
+static void test_header_symbols(void) {
+    static ar8030_burst_state before;
+    ar8030_ci16 row[AR8030_BURST_TONES], same[AR8030_BURST_TONES];
+    make_row(3, PILOT, POINT, row);
+    memcpy(same, row, sizeof same);
+    state(DUE, 1234u);
+    memcpy(&before, &g_st, sizeof before);
+    for (int k = 0; k < 3; k++) ar8030_burst_symbol_eq(&g_tab, &g_st, k, row);
+    CHECK(memcmp(&before, &g_st, sizeof before) == 0);
+    for (int i = 0; i < g_tab.tones; i++) CHECK(row[i].i == same[i].i && row[i].q == same[i].q);
 }
 
 int main(void) {
     signal(SIGALRM, hang_fail);
     alarm(180);
-    test_symbol_eq_loud_gate_and_scaling();
+    CHECK(ar8030_burst_tables_make(&g_tab, 2) == 0);
+    test_sums();
+    test_gate();
+    test_scaled_alike();
+    test_jump();
+    test_lost_and_back();
+    test_header_symbols();
     printf("ar8030_burst_symbol_eq_test: ok\n");
     return 0;
 }

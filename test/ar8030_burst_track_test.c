@@ -10,7 +10,6 @@
 
 #include <assert.h>
 #include <math.h>
-<<<<<<< HEAD
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,11 +20,6 @@ static void hang_fail(int sig) {
     (void)sig;
     _exit(124);
 }
-=======
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
->>>>>>> origin/main
 
 enum { L = AR8030_LDPC_N, LEAD = 2048, LEN = LEAD + 27 * 2176 + 512, WORDS = AR8030_BURST_WORDS, PACKED = FPVOS_BURST_PAIRS * 7 * 64 };
 
@@ -44,13 +38,10 @@ int  burst_test_make_n(const ar8030_burst_tables *t, int mcs, int which, double 
 int  burst_test_moving(const ar8030_burst_tables *t, int mcs, double size, double snr_db, int gone, uint32_t seed, ar8030_ci16 (*x)[2],
                        uint8_t (*sent)[L]);
 void burst_test_turns(double carrier, double loud, const int32_t w[2][2], int symbol, uint32_t *turns, ar8030_ci16 dc[2]);
-<<<<<<< HEAD
 void burst_test_bend(int mhz, double loud, double weight, int squashed, uint32_t *to);
 
 extern double burst_test_louder;
 extern int    burst_test_from;
-=======
->>>>>>> origin/main
 
 static ar8030_burst_tables g_tab;
 
@@ -106,11 +97,7 @@ static int run_burst(const run_cfg *cfg, int m, int mcs, double snr_db, double c
         const int this_wrong = ar8030_burst_decode(&g_tab, &st, half, 12 * pairs, head, packed);
         halves[half] = this_wrong;
         wrong += this_wrong;
-<<<<<<< HEAD
         if (this_wrong != 0) continue;
-=======
-        if (wrong) continue;
->>>>>>> origin/main
         const int data = L - ar8030_ldpc_checks(code_of(mcs));
         uint8_t bits[WORDS * L];
         ar8030_words_bits(packed, code_of(mcs), pairs, bits);
@@ -139,17 +126,13 @@ static int run_moving(int m, int mcs, double echo, double snr_db, int gone, int 
     burst_test_turns(0.0, 300.0, w, g_tab.symbol, turns, dc);
     memset(&st, 0, sizeof st);
     st.follow = follow;
-<<<<<<< HEAD
-    const int mcs_code = code_of(mcs);
+    const ar8030_ldpc_rate mcs_code = code_of(mcs);
     const int pairs = (int)fpvos_burst_pairs((uint32_t)rate_of(mcs), (uint32_t)m);
     const int data = L - ar8030_ldpc_checks(mcs_code);
-=======
->>>>>>> origin/main
     for (int k = 0; k < 27; k++) {
         ar8030_burst_row(&g_tab, turns, dc, (const ar8030_ci16 (*)[2])x + LEAD + 8 + g_tab.fft / 32 + k * g_tab.symbol, row);
         ar8030_burst_symbol(&g_tab, &st, turns, k, row);
         if (k != 14 && k != 26) continue;
-<<<<<<< HEAD
         const int half = k == 26;
         const int this_wrong = ar8030_burst_decode(&g_tab, &st, half, 24 * m, head, packed);
         wrong += this_wrong;
@@ -209,9 +192,6 @@ static int run_louder_step(int m, int mcs, int which, double loud, double by, do
     if (wrong_half) {
         wrong_half[0] = halves[0];
         wrong_half[1] = halves[1];
-=======
-        wrong += ar8030_burst_decode(&g_tab, &st, k == 26, 24 * m, head, packed);
->>>>>>> origin/main
     }
     return wrong;
 }
@@ -259,10 +239,7 @@ static void test_deep_fade_reacquire(void) {
                 /* Two full-symbol erasures are beyond a guaranteed full decode at higher rates.
                  * Keep the check strict enough to catch catastrophic half-burst loss. */
                 CHECK(wrong < words);
-<<<<<<< HEAD
-=======
                 if (m == 2 && mcs == 8) CHECK(wrong > 0);
->>>>>>> origin/main
             }
         }
     }
@@ -281,7 +258,6 @@ static void test_second_half_after_early_loss(void) {
     CHECK(wrong == halves[0] + halves[1]);
 }
 
-<<<<<<< HEAD
 static void test_loud_step_regression(void) {
     /* build_fpvos_burst.py CASES[25|26] + LOUDER{} and docs/status.md (2026-12-27): 2× mid-burst decodes clean; 3× still loses some words. */
     static const struct { int m, mcs, which, py_case; double loud, by, at, snr, share; int squashed; int expect_zero; } k[] = {
@@ -336,8 +312,6 @@ static void test_pilot_sum_tracked_after_wipe(void) {
     printf("pilot sums around wiped symbol: before=%d wiped=%d after=%d\n", sum_before, sum_wiped, sum_after);
 }
 
-=======
->>>>>>> origin/main
 static void test_follow_off_leaves_channel_stale(void) {
     static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES], h_follow[AR8030_BURST_TONES], h_fixed[AR8030_BURST_TONES];
     static uint8_t sent[2 * WORDS][L];
@@ -367,7 +341,6 @@ static void test_follow_off_leaves_channel_stale(void) {
 }
 
 int main(void) {
-<<<<<<< HEAD
     signal(SIGALRM, hang_fail);
     alarm(180);
     test_follow_vs_fixed();
@@ -375,11 +348,6 @@ int main(void) {
     test_second_half_after_early_loss();
     test_loud_step_regression();
     test_pilot_sum_tracked_after_wipe();
-=======
-    test_follow_vs_fixed();
-    test_deep_fade_reacquire();
-    test_second_half_after_early_loss();
->>>>>>> origin/main
     test_follow_off_leaves_channel_stale();
     printf("ar8030_burst_track_test: ok\n");
     return 0;

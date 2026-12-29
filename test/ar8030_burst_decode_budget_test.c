@@ -176,11 +176,26 @@ static void test_decode_zero_passes_leaves_words_wrong_on_noisy_soft(void) {
         ar8030_burst_symbol(&t, &st, turns, k, row);
     }
     const int pairs = (int)fpvos_burst_pairs((uint32_t)st.num[FPVOS_BURST_RATE], 4u);
+    CHECK(st.num[FPVOS_BURST_RATE] == 2 && pairs == 16);
     CHECK(syndrome_fails_before_decode(&t, &st, 0) > 0);
     memset(head, 0, sizeof head);
     const int left = ar8030_burst_decode(&t, &st, 0, 0, head, packed);
-    CHECK(left == 2 * pairs);
-    for (int p = 0; p < pairs; p++) CHECK(fpvos_burst_took(head[FPVOS_BURST_H_FAILS + p]) == 0u);
+    /* Without a pass the head has the checks that fail as received, word by word; a word may have come through whole */
+    int wrong = 0;
+    for (int p = 0; p < pairs; p++) {
+        int16_t llr[2][L];
+        uint32_t fails[2];
+        ar8030_burst_llr(&t, &st, p, llr);
+        for (int v = 0; v < 2; v++) {
+            uint8_t word[L];
+            for (int i = 0; i < L; i++) word[i] = (uint8_t)(llr[v][i] < 0);
+            fails[v] = (uint32_t)ar8030_ldpc_syndrome_at(k_dsp_rate[2].code, word, NULL, NULL);
+            wrong += fails[v] != 0u;
+        }
+        CHECK(head[FPVOS_BURST_H_FAILS + p] == (fails[0] | fails[1] << 16));
+        CHECK(fpvos_burst_took(head[FPVOS_BURST_H_FAILS + p]) == 0u);
+    }
+    CHECK(wrong > 0 && left == wrong);
 }
 
 int main(void) {
