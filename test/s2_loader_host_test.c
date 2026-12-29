@@ -28,6 +28,7 @@
 #include "fpvos_bridge_cmd.h"
 #include "fpvos_burst.h"
 #include "fpvos_l1c_lite.h"
+#include "fpvos_tx_pwr.h"
 #include "tg_fpvos_contract.h"
 
 #undef TG_PATH_RADIO_RESET
@@ -64,6 +65,7 @@ static int g_rsp_status;
 static int g_rsp_len_override;
 static int g_rsp_bad_magic;
 static int g_rsp_bad_cmd;
+static int g_rdshm_corrupt;
 static uint64_t g_mono_us;
 
 static int __system_property_set(const char *k, const char *v) {
@@ -145,7 +147,7 @@ static int handle_bulk_out(struct usbdevfs_bulktransfer *b) {
         return (int)b->len;
     }
     if (g_have_req && g_req.cmd == FPVS_CMD_WRSHM && b->len > 0u) {
-        const uint32_t addr = g_req.a0, cap = g_req.a1;
+        const uint32_t addr = g_req.a0;
         const size_t off = g_wrshm_got;
         if ((uint64_t)addr + off + b->len <= sizeof g_dev_shm) {
             memcpy(g_dev_shm + addr + off, p, b->len);
@@ -186,6 +188,7 @@ static int handle_bulk_in(struct usbdevfs_bulktransfer *b) {
         uint8_t *dst = (uint8_t *)b->data;
         if (g_post_cmd == FPVS_CMD_RDSHM && g_post_a0 + g_post_off + n <= sizeof g_dev_shm) {
             memcpy(dst, g_dev_shm + g_post_a0 + g_post_off, n);
+            if (g_rdshm_corrupt && n > 0u) dst[0] ^= 0xffu;
         } else if (g_post_cmd == FPVS_CMD_TUNE_5G) {
             memcpy(dst, (const uint8_t *)g_tune_words + g_post_off, n);
         } else {
@@ -276,7 +279,7 @@ static int test_clock_gettime(clockid_t clk, struct timespec *ts) {
 
 #include "s2_loader.h"
 
-static uint32_t rd_le32(const uint8_t *p) {
+static uint32_t le32_rd(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
@@ -325,6 +328,7 @@ static void sim_reset(void) {
     g_ioctl_fail = 0;
     g_fake_claim_fails = 0;
     g_usb_node_opens = 0;
+    g_rdshm_corrupt = 0;
     memset(g_dev_shm, 0, sizeof g_dev_shm);
 }
 
@@ -364,6 +368,23 @@ static void test_load_plan_bounds(void) {
     bad = ok;
     bad.ap_len = 256u;
     assert(reaches_agent(&bad));
+}
+
+static void test_usb_duplicate_devices(void) {
+    usb_sysfs_standalone_ap();
+    assert(mkdir("sys/ap2", 0755) == 0 || errno == EEXIST);
+    FILE *f = fopen("sys/ap2/idVendor", "w");
+    assert(f && fprintf(f, "%04x\n", (unsigned)TG_S2DSP_USB_VID) > 0 && fclose(f) == 0);
+    f = fopen("sys/ap2/idProduct", "w");
+    assert(f && fprintf(f, "%04x\n", (unsigned)TG_S2DSP_USB_PID) > 0 && fclose(f) == 0);
+    f = fopen("sys/ap2/busnum", "w");
+    assert(f && fputs("1\n", f) >= 0 && fclose(f) == 0);
+    f = fopen("sys/ap2/devnum", "w");
+    assert(f && fputs("3\n", f) >= 0 && fclose(f) == 0);
+    int ep_in = 0, ep_out = 0;
+    g_usb_node_opens = 0;
+    assert(bridge_open(&ep_in, &ep_out) < 0);
+    assert(g_usb_node_opens == 0);
 }
 
 static void test_bridge_open_errors(void) {
@@ -548,7 +569,7 @@ static void test_slot_wire_and_sched_tlm(void) {
     memset(src + S2_FIQ_TLM_OFF, 0xee, S2_WIRE_TLM_BYTES);
     s2_fiq_slot_copy(dst, src);
     assert(dst[S2_FIQ_TLM_OFF] == 0x11);
-    assert(rd_le32(dst + S2_FIQ_SLOT_BYTES - 4u) == 0xaabbccddu);
+    assert(le32_rd(dst + S2_FIQ_SLOT_BYTES - 4u) == 0xaabbccddu);
 
     slot_set_pay_len(src, FPVOS_BURST_BYTES);
     memset(src + FPVOS_BURST_SLOT_TLM, 0x22, S2_WIRE_TLM_BYTES);
@@ -556,13 +577,24 @@ static void test_slot_wire_and_sched_tlm(void) {
     memset(src + S2_FIQ_TLM_OFF, 0xee, S2_WIRE_TLM_BYTES);
     s2_fiq_slot_copy(dst, src);
     assert(dst[S2_FIQ_TLM_OFF] == 0x22);
-    assert(rd_le32(dst + S2_FIQ_SLOT_BYTES - 4u) == 0xdeadbeefu);
+    assert(le32_rd(dst + S2_FIQ_SLOT_BYTES - 4u) == 0xdeadbeefu);
 
     slot_set_pay_len(src, S2_FIQ_DDC_BYTES);
     const size_t half = S2_FIQ_SLOT_BYTES / 2u;
     memset(src + S2_FIQ_TLM_OFF - half, 0x33, S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
     s2_fiq_slot_copy(dst, src);
     assert(dst[S2_FIQ_TLM_OFF] == 0x33);
+
+    slot_set_pay_len(src, S2_FIQ_SEEK_BYTES);
+    memset(src + S2_WIRE_WORDS_TLM, 0x44, S2_WIRE_TLM_BYTES);
+    wr_le32(src + S2_WIRE_WORDS - 4u, 0x5e000001u);
+    s2_fiq_slot_copy(dst, src);
+    assert(dst[S2_FIQ_TLM_OFF] == 0x44);
+
+    slot_set_pay_len(src, S2_FIQ_BINS_BYTES);
+    memset(src + S2_FIQ_TLM_OFF - half, 0x55, S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
+    s2_fiq_slot_copy(dst, src);
+    assert(dst[S2_FIQ_TLM_OFF] == 0x55);
 
     uint32_t tlm[16];
     for (unsigned i = 0; i < 16u; i++) tlm[i] = 0x10000u + i;
@@ -577,6 +609,33 @@ static void test_slot_wire_and_sched_tlm(void) {
     assert(out.slot_seq_lo[0] == (0x2a3u & 0x3fffu));
     s2_sched_tlm_from_slot(NULL, &out);
     assert(out.cur_gen == 0u && out.enabled == 0u);
+}
+
+static void test_dsp_image_readback_mismatch(void) {
+    sim_reset();
+    usb_sysfs_standalone_ap();
+    static uint8_t boot[32], image[64];
+    memset(boot, 0x11, sizeof boot);
+    memset(image, 0x22, sizeof image);
+    g_rdshm_corrupt = 1;
+    assert(s2_bridge_dsp_image(boot, sizeof boot, image, sizeof image) < 0);
+    g_rdshm_corrupt = 0;
+}
+
+static void test_read_shm_rsp_len_over_cap(void) {
+    sim_reset();
+    usb_sysfs_standalone_ap();
+    g_rsp_len_override = 32;
+    uint8_t got[16];
+    assert(s2_bridge_read_shm(0x61005000u, got, 16u, 400) < 0);
+}
+
+static void test_sched_tlm_bridge_words(void) {
+    sim_reset();
+    usb_sysfs_standalone_ap();
+    s2_sched_tlm tlm;
+    memset(&tlm, 0, sizeof tlm);
+    assert(s2_bridge_sched_stop(&tlm, 500) == 0);
 }
 
 static void test_dsp_image_stage_ok(void) {
@@ -622,6 +681,7 @@ int main(void) {
     assert(chdir(root) == 0);
     test_load_plan_bounds();
     test_detect_region();
+    test_usb_duplicate_devices();
     test_bridge_open_errors();
     test_shm_arg_checks();
     test_shm_roundtrip();
@@ -637,6 +697,9 @@ int main(void) {
     test_stream_arg_checks();
     test_slot_wire_and_sched_tlm();
     test_dsp_image_stage_ok();
+    test_dsp_image_readback_mismatch();
+    test_read_shm_rsp_len_over_cap();
+    test_sched_tlm_bridge_words();
     test_read_shm_len_mismatch();
     test_l1c_stat_null();
     test_tx_info_and_burst_helpers();
@@ -649,9 +712,32 @@ int main(void) {
 
 static void test_detect_region(void) {
     char cc[4] = { 'A', 'B', 'C', 'D' };
-    const uint32_t reg = s2_detect_region_block(cc);
+    uint32_t reg = s2_detect_region_block(cc);
     assert(reg == FPVOS_TX_REGION_CE);
     assert(cc[0] == '-' && cc[1] == '-' && cc[2] == 0);
+
+    assert(mkdir("cali", 0755) == 0 || errno == EEXIST);
+    uint8_t nv[0x54];
+    memset(nv, 0, sizeof nv);
+    memcpy(nv, "SDRH", 4u);
+    nv[0x52] = 'U';
+    nv[0x53] = 'S';
+    FILE *f = fopen("cali/cp_nvram.bin", "wb");
+    assert(f && fwrite(nv, 1, sizeof nv, f) == sizeof nv && fclose(f) == 0);
+    cc[0] = cc[1] = '?';
+    reg = s2_detect_region_block(cc);
+    assert(reg == FPVOS_TX_REGION_FCC);
+    assert(cc[0] == 'U' && cc[1] == 'S');
+
+    uint8_t bad[0x54];
+    memset(bad, 0, sizeof bad);
+    memcpy(bad, "SDRH", 4u);
+    bad[0x52] = '1';
+    bad[0x53] = '2';
+    f = fopen("cali/cp_nvram.bin", "wb");
+    assert(f && fwrite(bad, 1, sizeof bad, f) == sizeof bad && fclose(f) == 0);
+    reg = s2_detect_region_block(cc);
+    assert(reg == FPVOS_TX_REGION_CE);
 }
 
 /* bridge_open() is static in the included translation unit; callable here only. */

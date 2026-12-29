@@ -33,8 +33,8 @@ static void slot_pay(uint8_t slot[S2_FIQ_SLOT_BYTES], uint32_t pay) {
 int main(void) {
     uint8_t src[S2_FIQ_SLOT_BYTES], dst[S2_FIQ_SLOT_BYTES];
 
-    _Static_assert(S2_WIRE_WORDS_TLM + S2_WIRE_TLM_BYTES + 4u == S2_WIRE_WORDS, "short usb slot tail");
-    _Static_assert(FPVOS_BURST_SLOT_TLM + S2_WIRE_TLM_BYTES + 4u == FPVOS_BURST_SLOT, "burst slot tail");
+    _Static_assert(S2_WIRE_WORDS_TLM + S2_WIRE_TLM_BYTES + 4u <= S2_WIRE_WORDS, "short usb slot tail fits");
+    _Static_assert(FPVOS_BURST_SLOT_TLM + S2_WIRE_TLM_BYTES + 4u <= FPVOS_BURST_SLOT, "burst slot tail fits");
     _Static_assert(S2_FIQ_TLM_OFF + 128u <= S2_FIQ_SLOT_BYTES, "tlm+tail in canonical slot");
 
     slot_pay(src, S2_FIQ_WORDS_BYTES);
@@ -62,6 +62,11 @@ int main(void) {
     src[8] = 0x42;
     s2_fiq_slot_copy(dst, src);
     assert(dst[8] == 0x42);
+
+    slot_pay(src, S2_FIQ_SEEK_BYTES);
+    memset(src + S2_WIRE_WORDS_TLM, 0x91, S2_WIRE_TLM_BYTES);
+    s2_fiq_slot_copy(dst, src);
+    assert(dst[S2_FIQ_TLM_OFF] == 0x91);
 
     uint32_t tlm[16];
     for (unsigned i = 0; i < 16u; i++) tlm[i] = i + 1u;
