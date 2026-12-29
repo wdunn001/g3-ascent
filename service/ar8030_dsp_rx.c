@@ -1577,7 +1577,7 @@ int ar8030_cp_sync_5m(const ar8030_cf *const ant[AR8030_MAX_ANT], int n_ant, siz
     }
 
     if (out_offset) *out_offset = best_off;
-    if (out_eps) *out_eps = (float)(-atan2((double)best_im, (double)best_re) / (2.0 * PI_D));
+    if (out_eps) *out_eps = (float)(atan2((double)best_im, (double)best_re) / (2.0 * PI_D));
     return 0;
 }
 

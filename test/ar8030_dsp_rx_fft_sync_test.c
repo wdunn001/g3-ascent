@@ -71,12 +71,15 @@ static void test_guard_noise_monotone(void) {
     memset(bins, 0, sizeof bins);
     EXPECT_NEAR(ar8030_guard_noise_5m(bins, 0), 1e-12f, 1e-14f);
     EXPECT_NEAR(ar8030_guard_noise_5m(bins, 1), 1e-12f, 1e-14f);
-    bins[AR8030_FFT_5M + 225].re = 1.0f;
-    bins[AR8030_FFT_5M + 225].im = 1.0f;
+    /* Mean |bin|^2 over 2*29 guard FFT bins for symbol 1 (header comment: sym 1..n_sym-1). */
+    for (int t = 221; t < 250; t++) {
+        bins[AR8030_FFT_5M + t].re = 1.0f;
+        bins[AR8030_FFT_5M + (int)AR8030_FFT_5M - t].re = 1.0f;
+    }
     const float q = ar8030_guard_noise_5m(bins + AR8030_FFT_5M, 1);
     EXPECT_NEAR(q, 1e-12f, 1e-14f);
     const float q2 = ar8030_guard_noise_5m(bins, 2);
-    EXPECT(q2 > 0.5f);
+    EXPECT_NEAR(q2, 1.0f + 1e-12f, 0.02f);
 }
 
 static void test_cp_sync_synthetic_peak(void) {
@@ -84,17 +87,17 @@ static void test_cp_sync_synthetic_peak(void) {
     const size_t total = (size_t)lead + AR8030_DL_SYMBOLS * AR8030_SYM_5M + 200;
     ar8030_cf *buf = calloc(total, sizeof(ar8030_cf));
     EXPECT(buf != NULL);
+    memset(buf, 0, total * sizeof(ar8030_cf));
     const double eps_true = 0.05;
-    for (int s = 0; s < (int)AR8030_DL_SYMBOLS; s++) {
-        for (size_t i = 0; i < AR8030_SYM_5M; i++) {
-            size_t n = (size_t)lead + (size_t)s * AR8030_SYM_5M + i;
-            double ang = 2.0 * PI_D * eps_true * (double)n / (double)AR8030_FFT_5M;
-            buf[n].re = (float)cos(ang);
-            buf[n].im = (float)sin(ang);
-        }
-        if (s >= 1) {
-            const ar8030_cf *head = buf + lead + (size_t)s * AR8030_SYM_5M;
-            memcpy((void *)(head + AR8030_FFT_5M), head, AR8030_CP_5M * sizeof(ar8030_cf));
+    const double dphi = 2.0 * PI_D * eps_true;
+    const ar8030_cf cp_val = { 1.0f, 0.0f };
+    const ar8030_cf tail_val = { (float)cos(dphi), (float)sin(dphi) };
+    /* Symbols 1..26: constant CP; FFT-body prefix rotated by 2*pi*eps (cycles per sample) * FFT span. */
+    for (int s = 1; s < (int)AR8030_DL_SYMBOLS; s++) {
+        ar8030_cf *head = buf + lead + (size_t)s * AR8030_SYM_5M;
+        for (int i = 0; i < (int)AR8030_CP_5M; i++) {
+            head[i] = cp_val;
+            head[(int)AR8030_FFT_5M + i] = tail_val;
         }
     }
     const ar8030_cf *ant[AR8030_MAX_ANT] = { buf };
@@ -102,6 +105,7 @@ static void test_cp_sync_synthetic_peak(void) {
     float eps = 0.0f;
     EXPECT_EQ(ar8030_cp_sync_5m(ant, 1, total, lead - 8, 32, &off, &eps), 0);
     EXPECT(off >= lead - 2 && off <= lead + 2);
+    /* Fractional CFO in cycles/sample; matches phi = 2*pi*eps*n/AR8030_FFT_5M and extract's -eps derotation. */
     EXPECT_NEAR(eps, (float)eps_true, 0.02f);
     free(buf);
 }

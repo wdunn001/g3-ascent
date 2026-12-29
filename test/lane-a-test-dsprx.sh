@@ -27,4 +27,7 @@ cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_pilot_wide_test.c -lm -o /tmp/a
 cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_words_test.c -lm -o /tmp/ar8030_dsp_rx_words_test
 /tmp/ar8030_dsp_rx_words_test
 
+cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_ddc_mrc_test.c -lm -o /tmp/ar8030_dsp_rx_ddc_mrc_test
+/tmp/ar8030_dsp_rx_ddc_mrc_test
+
 python3 test/ar8030_dsp_rx_pilot_ref.py
