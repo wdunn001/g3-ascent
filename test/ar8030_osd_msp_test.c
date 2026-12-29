@@ -206,6 +206,94 @@ static void test_type2_split(void) {
     assert(ar8030_osd_push(&p, tel[1], t1) == 1 && p.screen.cell[3][4] == 'S');
 }
 
+/* Other messages between the two of one screen: a report behind a stray byte, and an info message in two pieces. All count, and
+ * nothing of them gets into the screen. */
+static void test_other_messages_inside_screen(void) {
+    ar8030_osd_parser p;
+    ar8030_osd_init(&p);
+    uint8_t dp[64], msp[96], tel[96], other[128];
+    size_t d = 0u;
+    dp[d++] = 0x35u;
+    dp[d++] = 0u;
+    dp[d++] = 0u;
+    d = dp_segment(dp, d, 7u, 1u, 0u, "WHOLE", 5u);
+    const size_t ml = test_msp_osd_pack(msp, dp, d), half = ml / 2u;
+    assert(ar8030_osd_push(&p, tel, test_tel_type2(tel, msp, half)) == 0);
+    assert(p.msp_len == half && p.msp_left == 0u);
+
+    memset(other, 0, sizeof other);
+    other[0] = 0x24u; /* '$' */
+    test_fe_a5_hdr(other + 1, 3u, 39u, 5u);
+    other[1 + 7] = 41u;
+    assert(ar8030_osd_push(&p, other, 1u + 7u + 39u) == 0);
+    assert(p.air.count == 1u && p.air.temp_c == 41);
+
+    const size_t all = test_info_frame_build(other, sizeof other, "model=Between\n", 14u);
+    assert(all > 20u);
+    assert(ar8030_osd_push(&p, other, 12u) == 0);
+    assert(ar8030_osd_push(&p, other + 12, all - 12u) == 0);
+    assert(p.air.models == 1u && !strcmp(p.air.model, "Between"));
+
+    assert(ar8030_osd_push(&p, tel, test_tel_type2(tel, msp + half, ml - half)) == 1);
+    assert(!memcmp(&p.screen.cell[7][1], "WHOLE", 5u));
+}
+
+/* A type-2 header with a wrong checksum that reaches past the packet is no message: what is behind it in this packet and in the
+ * next one still counts. */
+static void test_type2_bad_header_past_end(void) {
+    ar8030_osd_parser p;
+    ar8030_osd_init(&p);
+    uint8_t buf[12 + 23];
+    memset(buf, 0, sizeof buf);
+    test_fe_a5_hdr(buf, 1u, 3000u, 2u);
+    buf[2] ^= 1u;
+    test_fe_a5_hdr(buf + 12, 2u, 16u, 4u);
+    assert(ar8030_osd_push(&p, buf, sizeof buf) == 0);
+    assert(p.air.versions == 1u && p.msp_left == 0u && p.msp_len == 0u);
+    buf[11] = 0x11u;
+    assert(ar8030_osd_push(&p, buf + 11, sizeof buf - 11u) == 0);
+    assert(p.air.versions == 2u);
+}
+
+/* Sends `ml` bytes of MSP in type-2 messages of up to 1000 bytes. */
+static int push_msp(ar8030_osd_parser *p, const uint8_t *msp, size_t ml) {
+    uint8_t tel[1100];
+    int fresh = 0;
+    for (size_t at = 0u; at < ml; at += 1000u)
+        fresh |= ar8030_osd_push(p, tel, test_tel_type2(tel, msp + at, ml - at < 1000u ? ml - at : 1000u));
+    return fresh;
+}
+
+/* The longest screen it takes, over many messages, and one a byte longer: that one is dropped and the next still counts. */
+static void test_msp_exact_limit(void) {
+    static uint8_t dp[AR8030_MSP_MAX_SIZE + 1u], msp[AR8030_MSP_MAX_SIZE + 10u];
+    static ar8030_osd_parser p;
+    char fill[50];
+    memset(fill, 'f', sizeof fill);
+    ar8030_osd_init(&p);
+    size_t d = 3u;
+    dp[0] = 0x35u;
+    while (AR8030_MSP_MAX_SIZE - d >= 60u) d = dp_segment(dp, d, 0u, 0u, 0u, fill, sizeof fill);
+    const size_t last = AR8030_MSP_MAX_SIZE - d - 4u; /* up to the limit */
+    assert(last >= 2u && last <= AR8030_OSD_COLS);
+    memset(fill, 'e', sizeof fill);
+    assert(last <= sizeof fill);
+    d = dp_segment(dp, d, 19u, 0u, 2u, fill, last);
+    assert(d == AR8030_MSP_MAX_SIZE);
+    assert(push_msp(&p, msp, test_msp_osd_pack(msp, dp, d)) == 1);
+    assert(p.screen.count == 1u && p.screen.cell[0][49] == 'f');
+    assert(p.screen.cell[19][last - 1u] == 'e' && p.screen.attr[19][last - 1u] == 2u);
+
+    dp[d] = 0u;
+    const size_t over = test_msp_osd_pack(msp, dp, d + 1u);
+    assert(push_msp(&p, msp, 8u) == 0 && p.msp_len == 0u); /* already its header says so */
+    assert(push_msp(&p, msp, over) == 0);
+    assert(p.screen.count == 1u);
+    d = dp_segment(dp, 3u, 4u, 0u, 0u, "ok", 2u);
+    assert(push_msp(&p, msp, test_msp_osd_pack(msp, dp, d)) == 1);
+    assert(p.screen.count == 2u && p.screen.cell[4][0] == 'o' && p.screen.cell[19][0] == 0u);
+}
+
 static void test_two_screens_one_push(void) {
     ar8030_osd_parser p;
     ar8030_osd_init(&p);
@@ -238,6 +326,9 @@ int main(void) {
     test_msp_oversize_and_resync();
     test_msp_direction_in();
     test_type2_split();
+    test_other_messages_inside_screen();
+    test_type2_bad_header_past_end();
+    test_msp_exact_limit();
     test_two_screens_one_push();
     printf("ar8030_osd_msp_test: OK\n");
     return 0;

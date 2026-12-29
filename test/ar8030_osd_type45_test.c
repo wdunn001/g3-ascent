@@ -86,7 +86,7 @@ static void test_type5_dbm_smooth(void) {
 static void test_type5_short_and_junk(void) {
     ar8030_osd_parser p;
     ar8030_osd_init(&p);
-    uint8_t b[32];
+    uint8_t b[64];
     memset(b, 0, sizeof b);
     test_fe_a5_hdr(b, 1u, 33u, 5u); /* len 34 required */
     assert(ar8030_osd_push(&p, b, 7u + 33u) == 0 && p.air.count == 0u);
@@ -98,7 +98,7 @@ static void test_type5_short_and_junk(void) {
     b[3] = 0xa5;
     test_fe_a5_hdr(b + 4, 2u, 39u, 5u);
     b[4 + 7] = 30;
-    assert(ar8030_osd_push(&p, b + 4, 7u + 39u) == 0 && p.air.count == 1u);
+    assert(ar8030_osd_push(&p, b, 4u + 7u + 39u) == 0 && p.air.count == 1u);
 }
 
 static void test_type4_version(void) {

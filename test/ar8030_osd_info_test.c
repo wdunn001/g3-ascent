@@ -140,6 +140,44 @@ static void test_info_oversize_and_reset(void) {
     assert(p.air.models == 1u && !strcmp(p.air.model, "ok"));
 }
 
+/* The longest one it takes, and one a byte longer: that one is dropped, and what comes behind it still counts. */
+static void test_info_exact_limit(void) {
+    static const char k_model[] = "model=Max\n";
+    static char body[AR8030_INFO_MAX];
+    static uint8_t frame[AR8030_INFO_MAX + 128];
+    memset(body, 'x', sizeof body);
+    memcpy(body, k_model, sizeof k_model - 1u);
+    ar8030_osd_parser p;
+    ar8030_osd_init(&p);
+    size_t all = test_info_frame_build(frame, sizeof frame, body, AR8030_INFO_MAX - 12u);
+    assert(all == AR8030_INFO_MAX);
+    assert(ar8030_osd_push(&p, frame, all) == 0);
+    assert(p.air.models == 1u && !strcmp(p.air.model, "Max"));
+
+    ar8030_osd_init(&p);
+    all = test_info_frame_build(frame, sizeof frame, body, AR8030_INFO_MAX - 11u);
+    assert(all == AR8030_INFO_MAX + 1u);
+    const size_t more = test_info_frame_build(frame + all, sizeof frame - all, "model=Next\n", 11u);
+    assert(more > 0u);
+    assert(ar8030_osd_push(&p, frame, all + more) == 0);
+    assert(p.air.models == 1u && !strcmp(p.air.model, "Next"));
+}
+
+/* An oversize header that is cut anywhere takes nothing of the message right behind it. */
+static void test_info_oversize_header_split(void) {
+    uint8_t wire[7 + 64];
+    test_fe_a5_hdr(wire, 1u, AR8030_INFO_MAX, 0x50u);
+    const size_t all = 7u + test_info_frame_build(wire + 7, sizeof wire - 7u, "model=Behind\n", 13u);
+    assert(all > 7u);
+    for (size_t cut = 1u; cut < all; cut++) {
+        ar8030_osd_parser p;
+        ar8030_osd_init(&p);
+        assert(ar8030_osd_push(&p, wire, cut) == 0);
+        assert(ar8030_osd_push(&p, wire + cut, all - cut) == 0);
+        assert(p.air.models == 1u && !strcmp(p.air.model, "Behind"));
+    }
+}
+
 static void test_info_model_bound(void) {
     ar8030_osd_parser p;
     ar8030_osd_init(&p);
@@ -163,6 +201,8 @@ int main(void) {
     test_info_fragments_and_crc();
     test_info_header_split();
     test_info_oversize_and_reset();
+    test_info_exact_limit();
+    test_info_oversize_header_split();
     test_info_model_bound();
     printf("ar8030_osd_info_test: OK\n");
     return 0;

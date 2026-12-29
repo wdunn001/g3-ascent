@@ -187,7 +187,7 @@ void open8030_dev_on_mac(open8030_dev_fsm *fsm, const open8030_mac_packet *pkt, 
 }
 
 void open8030_dev_on_beacon_tail(open8030_dev_fsm *fsm, const uint8_t *tail, size_t len, uint64_t now_us) {
-    if (!fsm || !tail || len < 20u) return;
+    if (!fsm || !open8030_is_beacon_tail(tail, len)) return; /* without a CRC, a block of zeros would keep the link up */
     uint16_t slot0 = (uint16_t)tail[0] | ((uint16_t)tail[1] << 8);
     open8030_ap_ext ext;
     if (open8030_parse_ap_ext(tail + 16u, len - 16u, slot0, &ext) != 0) return;

@@ -76,6 +76,29 @@ static void test_beacon_tail_state_transitions(void) {
     assert(fsm.want_pairing == want_pairing_before);
 }
 
+/* The header wants a non-empty bitmap in an idle beacon. These blocks have no CRC: one of zeros is no sign of the AP. */
+static void test_beacon_tail_of_zeros_is_none(void) {
+    open8030_dev_fsm fsm;
+    uint8_t tail[40];
+    memset(tail, 0, sizeof tail);
+    open8030_dev_init(&fsm, k_local, 10u, 1);
+    fsm.state = OPEN8030_DEV_SCANNING;
+    for (size_t n = 20u; n <= sizeof tail; n++) open8030_dev_on_beacon_tail(&fsm, tail, n, 1000u);
+    assert(fsm.state == OPEN8030_DEV_SCANNING && fsm.rx_beacons == 0u && fsm.last_rx_us == 0u);
+
+    open8030_dev_set_peer(&fsm, k_peer);
+    fsm.state = OPEN8030_DEV_CONNECTED;
+    const size_t ext = o8030_ap_ext_bytes(0x04u, NULL, 0u, NULL, 0u, (const uint8_t(*)[4])&k_local, 1u, NULL, 0u,
+                                          tail + 16u, sizeof tail - 16u);
+    open8030_dev_on_beacon_tail(&fsm, tail, 16u + ext, 1000000u);
+    assert(fsm.last_rx_us == 1000000u && fsm.rx_beacons == 1u);
+    memset(tail, 0, sizeof tail);
+    open8030_dev_on_beacon_tail(&fsm, tail, sizeof tail, 2000000u);
+    assert(fsm.last_rx_us == 1000000u && fsm.rx_beacons == 1u);
+    open8030_dev_tick(&fsm, 2500001u);
+    assert(fsm.state == OPEN8030_DEV_ACQUIRING);
+}
+
 static open8030_mac_packet mac_pkt(uint8_t *ob, size_t ob_len) {
     open8030_mac_packet pkt;
     memset(&pkt, 0, sizeof pkt);
@@ -284,6 +307,42 @@ static void test_link_refresh_by_peer(void) {
     assert(fsm.last_rx_us == 3000u);
 }
 
+/* Two APs that both admit us, in turn: each packet is from our peer, so the link stays up. */
+static void test_two_admitting_aps(void) {
+    open8030_dev_fsm fsm;
+    uint8_t ob[200];
+    open8030_dev_init(&fsm, k_local, 5u, 0);
+    open8030_dev_set_peer(&fsm, k_peer);
+    for (uint8_t i = 0u; i < 6u; i++) {
+        const uint64_t now = 1000000u * (i + 1u);
+        const size_t ob_len = o8030_ap_full_outband(i, 5u, 0x01u, i & 1u ? k_peer : k_other, k_local, 0u, ob);
+        open8030_mac_packet dl = mac_pkt(ob, ob_len);
+        open8030_dev_on_mac(&fsm, &dl, now);
+        assert(fsm.state == OPEN8030_DEV_CONNECTED && fsm.last_rx_us == now);
+        open8030_dev_tick(&fsm, now + 999999u);
+        assert(fsm.state == OPEN8030_DEV_CONNECTED);
+    }
+}
+
+/* The channel is an index into a table of OPEN8030_CHANNEL_COUNT: one behind it is not taken over. */
+static void test_rx_channel_bounds(void) {
+    open8030_dev_fsm fsm;
+    uint8_t ob[200];
+    static const uint8_t k_bad[] = { OPEN8030_CHANNEL_COUNT, 0xffu };
+    open8030_dev_init(&fsm, k_local, 5u, 0);
+    open8030_dev_set_peer(&fsm, k_peer);
+    size_t ob_len = o8030_ap_full_outband(1u, OPEN8030_CHANNEL_COUNT - 1u, 0u, k_peer, NULL, 0u, ob);
+    open8030_mac_packet dl = mac_pkt(ob, ob_len);
+    open8030_dev_on_mac(&fsm, &dl, 1000u);
+    assert(fsm.channel == OPEN8030_CHANNEL_COUNT - 1u);
+    for (size_t i = 0u; i < sizeof k_bad; i++) {
+        ob_len = o8030_ap_full_outband(2u, k_bad[i], 0u, k_peer, NULL, 0u, ob);
+        dl = mac_pkt(ob, ob_len);
+        open8030_dev_on_mac(&fsm, &dl, 2000u + i);
+        assert(fsm.last_rx_us == 2000u + i && fsm.channel == OPEN8030_CHANNEL_COUNT - 1u);
+    }
+}
+
 static void test_state_names(void) {
     assert(strcmp(open8030_dev_state_name(OPEN8030_DEV_SCANNING), "SCANNING") == 0);
     assert(strcmp(open8030_dev_state_name(OPEN8030_DEV_PAIRING), "PAIRING") == 0);
@@ -295,11 +354,14 @@ static void test_state_names(void) {
 int main(void) {
     test_init_and_set_peer();
     test_beacon_tail_state_transitions();
+    test_beacon_tail_of_zeros_is_none();
     test_on_mac_full_pair_connect();
     test_on_mac_peer_mismatch_and_compact();
     test_tick_invalid_mac_does_not_refresh_link();
     test_tick_link_timeout();
     test_link_refresh_by_peer();
+    test_two_admitting_aps();
+    test_rx_channel_bounds();
     test_state_names();
     printf("open8030_dev_fsm_test: MAC/beacon/tick transitions OK\n");
     return 0;

@@ -25,6 +25,19 @@ static void test_unknown_type_advance(void) {
     assert(p.air.versions == 1u);
 }
 
+/* What follows a message of an unknown type in the same push still counts. */
+static void test_unknown_type_then_known(void) {
+    ar8030_osd_parser p;
+    ar8030_osd_init(&p);
+    uint8_t buf[17 + 23];
+    memset(buf, 0, sizeof buf);
+    test_fe_a5_hdr(buf, 1u, 10u, 99u);
+    test_fe_a5_hdr(buf + 17, 2u, 16u, 4u);
+    buf[17 + 21] = 1u;
+    assert(ar8030_osd_push(&p, buf, sizeof buf) == 0);
+    assert(p.air.versions == 1u && p.air.low_setting == 1);
+}
+
 static void test_type2_len_zero_skip(void) {
     ar8030_osd_parser p;
     ar8030_osd_init(&p);
@@ -36,6 +49,7 @@ static void test_type2_len_zero_skip(void) {
 
 int main(void) {
     test_unknown_type_advance();
+    test_unknown_type_then_known();
     test_type2_len_zero_skip();
     printf("ar8030_osd_scan_test: OK\n");
     return 0;

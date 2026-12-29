@@ -54,7 +54,7 @@ static void test_queue_air_cmd(void) {
     assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_POWER, big, sizeof big) == -3);
 
     fsm.cmd_head = fsm.cmd_tail;
-    fsm.tx_seq   = 250u;
+    fsm.tx_seq   = 253u;
     fsm.cmd_seq  = 254u;
     for (int r = 0; r < 4; r++) {
         assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_KEYFRAME, NULL, 0u) == 0);
@@ -65,18 +65,38 @@ static void test_queue_air_cmd(void) {
         assert(open8030_mac_parse(mac, sizeof mac, &pkt) == 0);
         assert(pkt.payload_count == 1u);
         assert(pkt.payloads[0].data[3] == (uint8_t)(254u + (uint8_t)r));
+        assert(pkt.seq == (uint8_t)(253u + (uint8_t)r));
     }
 
     fsm.cmd_head = 250u;
     fsm.cmd_tail = 250u;
     for (uint8_t i = 0u; i < OPEN8030_DEV_CMD_Q_LEN; i++) {
-        assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_KEYFRAME, NULL, 0u) == 0);
+        assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_STRIPS, &i, 1u) == 0);
     }
     assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_KEYFRAME, NULL, 0u) == -2);
     for (uint8_t i = 0u; i < OPEN8030_DEV_CMD_Q_LEN; i++) {
         uint8_t mac[144];
         assert(open8030_dev_build_next_ul(&fsm, mac, sizeof mac, NULL) > 0);
+        assert(open8030_mac_parse(mac, sizeof mac, &pkt) == 0 && pkt.payload_count == 1u);
+        assert(pkt.payloads[0].data[6] == AR8030_CMD_STRIPS && pkt.payloads[0].data[7] == i); /* first in, first out */
     }
+    assert(fsm.cmd_head == fsm.cmd_tail);
+}
+
+static void test_build_next_ul_syms_only(void) {
+    open8030_dev_fsm fsm;
+    static ar8030_cf syms[AR8030_UL_DATA_SYMBOLS * AR8030_UL_TONES];
+    uint8_t raw[AR8030_LDPC_K / 8];
+    open8030_mac_packet pkt;
+    connect_fsm(&fsm);
+    fsm.cmd_head = fsm.cmd_tail;
+    assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_KEYFRAME, NULL, 0u) == 0);
+    const uint8_t seq = fsm.tx_seq;
+    const int n = open8030_dev_build_next_ul(&fsm, NULL, 0u, syms);
+    assert(n > 0);
+    assert(ar8030_ul_demod_dev_frame(syms, raw, &pkt, NULL) == 0);
+    assert(pkt.wire_len == (size_t)n && pkt.seq == seq && fsm.tx_seq == (uint8_t)(seq + 1u));
+    assert(pkt.payload_count == 1u && pkt.payloads[0].data[6] == AR8030_CMD_KEYFRAME);
     assert(fsm.cmd_head == fsm.cmd_tail);
 }
 
@@ -274,6 +294,7 @@ int main(void) {
     test_queue_air_cmd();
     test_build_next_ul_encode_failure_keeps_cmd();
     test_build_next_ul_syms_encode_failure_keeps_cmd();
+    test_build_next_ul_syms_only();
     test_build_next_ul_reports();
     test_video_damage();
     test_save_load_pair();
