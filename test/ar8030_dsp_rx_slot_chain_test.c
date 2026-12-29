@@ -33,15 +33,30 @@ static void ref_slot_lane(const ar8030_slot_ddc *d, const ar8030_ci16 *in, int t
 }
 
 static void test_slot_packed_index_map(void) {
-    enum { P = AR8030_SLOT_PHASES, N = AR8030_SLOT_LANES };
-    for (int k = 0; k < AR8030_SLOT_OUT; k++) {
-        const int t = k / (P * N);
-        const int p = k % P;
-        const int n = (k / P) % N;
-        const int packed = t * (P * N) + p * N + n;
-        const int hdr = t * (P * N) + n * P + p;
-        EXPECT_EQ(packed, hdr);
+    enum { P = AR8030_SLOT_PHASES, N = AR8030_SLOT_LANES, PN = P * N };
+    static uint8_t seen[AR8030_SLOT_OUT];
+    memset(seen, 0, sizeof seen);
+    for (int t = 0; t < AR8030_SLOT_OUT / PN; t++) {
+        for (int n = 0; n < N; n++) {
+            for (int p = 0; p < P; p++) {
+                /* Header/time order is p + 35*n; slot_ddc output order is 16*p + n. */
+                const int hdr = t * PN + n * P + p;
+                const int packed = t * PN + p * N + n;
+                const int dt = hdr / PN;
+                const int dp = hdr % P;
+                const int dn = (hdr / P) % N;
+                const int via_bins = dt * PN + dp * N + dn;
+                EXPECT_EQ(dt, t);
+                EXPECT_EQ(dp, p);
+                EXPECT_EQ(dn, n);
+                EXPECT_EQ(via_bins, packed);
+                EXPECT_EQ(seen[packed], 0u);
+                seen[packed] = 1u;
+            }
+        }
     }
+    for (int k = 0; k < AR8030_SLOT_OUT; k++)
+        EXPECT_EQ(seen[k], 1u);
 }
 
 static void test_slot_ddc_silent(void) {

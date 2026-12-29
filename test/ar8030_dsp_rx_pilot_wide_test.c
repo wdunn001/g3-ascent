@@ -55,13 +55,19 @@ static void test_shift_tone_via_equalize(void) {
 }
 
 static void test_pilot_equalize_one_pilot_zeros(void) {
-    uint16_t pilots[1] = { 215 };
-    int8_t signs[1] = { 1 };
+    uint16_t pilots[AR8030_WIDE_PILOTS];
+    int8_t signs[AR8030_WIDE_PILOTS];
     ar8030_cf sym[AR8030_TONES_5M];
     ar8030_cf y[AR8030_TONES_5M];
     const ar8030_cf *ants[AR8030_MAX_ANT] = { sym };
-    sym[215] = (ar8030_cf){ 1.0f, 0.0f };
-    ar8030_pilot_equalize_symbol_5m(ants, 1, pilots, signs, 0, y);
+    memset(sym, 0, sizeof sym);
+    for (int j = 0; j < AR8030_WIDE_PILOTS; j++) {
+        pilots[j] = 215; /* tone -1 -> invalid when shift=+1 (maps to DC). */
+        signs[j] = 1;
+    }
+    pilots[0] = 214; /* tone -2 -> valid when shift=+1 (maps to tone -1). */
+    sym[214] = (ar8030_cf){ 1.0f, 0.0f };
+    ar8030_pilot_equalize_symbol_5m(ants, 1, pilots, signs, 1, y);
     for (int i = 0; i < (int)AR8030_TONES_5M; i++) {
         EXPECT_NEAR(y[i].re, 0.0f, 0.0f);
         EXPECT_NEAR(y[i].im, 0.0f, 0.0f);
