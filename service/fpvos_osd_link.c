@@ -22,31 +22,28 @@ static int64_t mono_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-static void osd_link_fail(fpvos_osd_link *l) {
-    pthread_mutex_destroy(&l->mu);
+static void osd_link_reset(fpvos_osd_link *l) {
     memset(l, 0, sizeof *l);
     l->fd = -1;
 }
 
 int fpvos_osd_link_open(fpvos_osd_link *l, const char *run_root) {
-    if (l->fd >= 0)
+    if (l->fd >= 0 && l->to.sun_family == AF_UNIX && l->to.sun_path[0])
         fpvos_osd_link_close(l);
-    memset(l, 0, sizeof *l);
-    pthread_mutex_init(&l->mu, NULL);
-    l->fd = -1;
+    osd_link_reset(l);
     l->to.sun_family = AF_UNIX;
-    if (!run_root) {
-        osd_link_fail(l);
+    if (!run_root)
         return -1;
-    }
     const int n = snprintf(l->to.sun_path, sizeof l->to.sun_path, "%s/fpvos/" TG_OSD_UI_SOCKET_FILE, run_root);
     if (n <= 0 || (size_t)n >= sizeof l->to.sun_path) {
-        osd_link_fail(l);
+        l->fd = -1;
         return -1;
     }
+    pthread_mutex_init(&l->mu, NULL);
     l->fd = socket(AF_UNIX, SOCK_DGRAM, 0);
     if (l->fd < 0) {
-        osd_link_fail(l);
+        pthread_mutex_destroy(&l->mu);
+        osd_link_reset(l);
         return -1;
     }
     (void)fcntl(l->fd, F_SETFD, FD_CLOEXEC);
@@ -60,6 +57,8 @@ static int post(fpvos_osd_link *l, const fpvos_osd_msg *m, size_t len) {
 }
 
 void fpvos_osd_link_screen(fpvos_osd_link *l, const ar8030_osd_screen *s) {
+    if (l->fd < 0)
+        return;
     fpvos_osd_msg m = { .magic = FPVOS_OSD_MAGIC, .type = FPVOS_OSD_SCREEN };
     memcpy(m.cell, s->cell, sizeof m.cell);
     for (int r = 0; r < AR8030_OSD_ROWS; r++)
@@ -74,6 +73,8 @@ void fpvos_osd_link_screen(fpvos_osd_link *l, const ar8030_osd_screen *s) {
 }
 
 int fpvos_osd_link_tick(fpvos_osd_link *l, int kbps, int quality) {
+    if (l->fd < 0)
+        return 0;
     const fpvos_osd_msg m = { .magic = FPVOS_OSD_MAGIC, .type = FPVOS_OSD_ALIVE, .kbps = kbps, .quality = quality };
     pthread_mutex_lock(&l->mu);
     if (l->last_ms && !post(l, &m, FPVOS_OSD_HEADER)) l->last_ms = 0; /* the UI restarted: begin again */
@@ -83,6 +84,8 @@ int fpvos_osd_link_tick(fpvos_osd_link *l, int kbps, int quality) {
 }
 
 static int post_short(fpvos_osd_link *l, uint32_t type, int first, int second) {
+    if (l->fd < 0)
+        return 0;
     const fpvos_osd_msg m = { .magic = FPVOS_OSD_MAGIC, .type = type, .kbps = first, .quality = second };
     pthread_mutex_lock(&l->mu);
     const int ok = post(l, &m, FPVOS_OSD_HEADER);
@@ -94,6 +97,8 @@ int fpvos_osd_link_say(fpvos_osd_link *l, int what, int value) { return post_sho
 int fpvos_osd_link_armed(fpvos_osd_link *l, int armed) { return post_short(l, FPVOS_OSD_ARMED, armed, 0); }
 
 void fpvos_osd_link_close(fpvos_osd_link *l) {
+    if (l->fd < 0)
+        return;
     const fpvos_osd_msg m = { .magic = FPVOS_OSD_MAGIC, .type = FPVOS_OSD_BYE };
     if (l->last_ms) (void)post(l, &m, FPVOS_OSD_HEADER);
     if (l->fd >= 0) close(l->fd);

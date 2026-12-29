@@ -15,6 +15,7 @@
 #endif
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -25,6 +26,7 @@
 #include "tg_fpvos_contract.h"
 
 #define OSD_LINK_SUFFIX "/fpvos/" TG_OSD_UI_SOCKET_FILE
+#define OSD_SUN_PATH_MAX (sizeof((struct sockaddr_un){0}.sun_path))
 
 typedef enum {
     OSD_PRELOAD_DROP_SHORT = 1,
@@ -38,7 +40,7 @@ typedef enum {
 typedef struct {
     char     root[96];
     char     dir[112];
-    char     path[128];
+    char     path[OSD_SUN_PATH_MAX];
     int      in;
     fpvos_osd_link link;
 } osd_link_fixture;
@@ -70,14 +72,27 @@ static inline void osd_fixture_root(osd_link_fixture *f) {
         perror("mkdir fpvos");
         _exit(1);
     }
-    snprintf(f->path, sizeof f->path, "%s/%s", f->dir, TG_OSD_UI_SOCKET_FILE);
+    const size_t rlen = strlen(f->root);
+    const size_t slen = strlen(OSD_LINK_SUFFIX);
+    if (rlen + slen >= sizeof f->path) {
+        fprintf(stderr, "osd fixture root too long\n");
+        _exit(1);
+    }
+    memcpy(f->path, f->root, rlen);
+    memcpy(f->path + rlen, OSD_LINK_SUFFIX, slen + 1u);
     f->in = -1;
     memset(&f->link, 0, sizeof f->link);
+    f->link.fd = -1;
 }
 
 static inline void osd_fixture_listen(osd_link_fixture *f) {
     struct sockaddr_un a = { .sun_family = AF_UNIX };
-    snprintf(a.sun_path, sizeof a.sun_path, "%s", f->path);
+    const size_t plen = strlen(f->path);
+    if (plen >= sizeof a.sun_path) {
+        fprintf(stderr, "osd path too long for bind\n");
+        _exit(1);
+    }
+    memcpy(a.sun_path, f->path, plen + 1u);
     f->in = socket(AF_UNIX, SOCK_DGRAM, 0);
     if (f->in < 0 || bind(f->in, (struct sockaddr *)&a, sizeof a) != 0) {
         perror("bind osd.sock");

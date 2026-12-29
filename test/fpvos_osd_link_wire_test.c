@@ -56,9 +56,10 @@ static void test_open_target_path(void) {
     memset(root, 'r', max);
     root[max] = '\0';
     assert(fpvos_osd_link_open(&f.link, root) == 0);
-    char expect[sizeof f.link.to.sun_path];
-    snprintf(expect, sizeof expect, "%s%s", root, OSD_LINK_SUFFIX);
-    assert(strcmp(f.link.to.sun_path, expect) == 0);
+    const size_t rlen = strlen(root);
+    assert(rlen + strlen(OSD_LINK_SUFFIX) < OSD_SUN_PATH_MAX);
+    assert(strncmp(f.link.to.sun_path, root, rlen) == 0);
+    assert(strcmp(f.link.to.sun_path + rlen, OSD_LINK_SUFFIX) == 0);
     fpvos_osd_link_close(&f.link);
     osd_fixture_cleanup(&f);
 }

@@ -148,9 +148,12 @@ static void test_send_buffer_pressure_clears_session(void) {
         fpvos_osd_link_screen(&f.link, &s);
     }
     assert(fpvos_osd_link_tick(&f.link, 7, 8) == 0);
+    osd_drain(&f);
+    s.cell[0][1] ^= 0xA7u;
     fpvos_osd_link_screen(&f.link, &s);
     fpvos_osd_msg m;
-    assert(osd_fixture_recv(&f, &m) == (ssize_t)sizeof m);
+    ssize_t n = osd_fixture_recv(&f, &m);
+    assert(n == (ssize_t)sizeof m && m.cell[0][1] == s.cell[0][1]);
     assert(fpvos_osd_link_tick(&f.link, 7, 8) == 1);
 
     fpvos_osd_link_close(&f.link);

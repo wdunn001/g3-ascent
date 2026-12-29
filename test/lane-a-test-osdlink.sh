@@ -13,3 +13,6 @@ OSD_OBJ=(service/fpvos_osd_link.c -lpthread)
 
 "${OSD_CC[@]}" test/fpvos_osd_link_session_test.c "${OSD_OBJ[@]}" -o /tmp/fpvos_osd_link_session_test
 /tmp/fpvos_osd_link_session_test
+
+"${OSD_CC[@]}" test/fpvos_osd_link_boundary_test.c "${OSD_OBJ[@]}" -o /tmp/fpvos_osd_link_boundary_test
+/tmp/fpvos_osd_link_boundary_test
