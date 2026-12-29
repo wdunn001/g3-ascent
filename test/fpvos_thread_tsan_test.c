@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #undef NDEBUG
 #include <assert.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -28,14 +29,15 @@ static void on_signal(int s) { (void)s; g_stop = 1; }
 int s2_radio_load_volatile(const s2_load_plan *p, const volatile int *stop) { (void)p; (void)stop; return 0; }
 int s2_radio_stock(int wait) { (void)wait; return 0; }
 
-static volatile unsigned g_sup_stop;
+static _Atomic unsigned g_sup_stop;
 
 static void *leave_hammer(void *unused) {
     (void)unused;
     char p[256];
     assert(fpvos_run_file(p, sizeof p, TG_FPVOS_LEAVE_FILE) == 0);
-    while (!g_sup_stop) {
-        close(open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644));
+    while (!__atomic_load_n(&g_sup_stop, __ATOMIC_RELAXED)) {
+        const int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) close(fd);
         usleep(400);
     }
     return NULL;
@@ -43,11 +45,27 @@ static void *leave_hammer(void *unused) {
 
 static void *status_hammer(void *unused) {
     (void)unused;
-    while (!g_sup_stop) {
+    while (!__atomic_load_n(&g_sup_stop, __ATOMIC_RELAXED)) {
         fpvos_session_status("green", "CH 15", "supervisor stress", "CH 15", 3);
         usleep(350);
     }
     return NULL;
+}
+
+static int supervisor_child(unsigned ms) {
+    signal(SIGTERM, on_signal);
+    fpvos_session_status_on();
+    __atomic_store_n(&g_sup_stop, 0u, __ATOMIC_RELEASE);
+    pthread_t t0, t1;
+    assert(pthread_create(&t0, NULL, leave_hammer, NULL) == 0);
+    assert(pthread_create(&t1, NULL, status_hammer, NULL) == 0);
+    char *av[] = { (char *)"x", (char *)"session", NULL };
+    const int code = cmd_session(2, av);
+    __atomic_store_n(&g_sup_stop, 1u, __ATOMIC_RELEASE);
+    pthread_join(t0, NULL);
+    pthread_join(t1, NULL);
+    (void)ms;
+    return code;
 }
 
 static void test_supervisor(unsigned ms) {
@@ -55,26 +73,20 @@ static void test_supervisor(unsigned ms) {
     assert(mkdtemp(root));
     setenv("TG_RUN_ROOT", root, 1);
     setenv("TG_DATA_DIR", root, 1);
-    fpvos_session_status_on();
 
     const pid_t sup = fork();
     assert(sup >= 0);
-    if (sup == 0) {
-        char *av[] = { (char *)"x", (char *)"session", NULL };
-        _exit(cmd_session(2, av));
-    }
+    if (sup == 0) _exit(supervisor_child(ms));
 
-    g_sup_stop = 0u;
-    pthread_t t0, t1;
-    assert(pthread_create(&t0, NULL, leave_hammer, NULL) == 0);
-    assert(pthread_create(&t1, NULL, status_hammer, NULL) == 0);
     usleep((useconds_t)ms * 1000u);
-    g_sup_stop = 1u;
-    kill(sup, SIGTERM);
-    pthread_join(t0, NULL);
-    pthread_join(t1, NULL);
-    int st;
-    assert(waitpid(sup, &st, 0) == sup);
+    /* leave_hammer in the child should stop cmd_session; allow time before SIGTERM. */
+    usleep(2000000u);
+    int st = 0;
+    if (waitpid(sup, &st, WNOHANG) != sup) {
+        kill(sup, SIGTERM);
+        assert(waitpid(sup, &st, 0) == sup);
+    }
+    assert(WIFEXITED(st) ? WEXITSTATUS(st) == 0 : WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM);
     char cmd[300];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);
     assert(system(cmd) == 0);

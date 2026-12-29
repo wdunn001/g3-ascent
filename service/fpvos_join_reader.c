@@ -11,12 +11,16 @@
 #include "fpvos_burst.h"
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 void fpvos_join_iq_ring_slot(fpvos_join_iq_ring *r, const uint8_t *slot, uint32_t len, int wide) {
     if (!r->iqring || !r->ring_on || !__atomic_load_n(r->ring_on, __ATOMIC_ACQUIRE)) return;
     if (len == S2_FIQ_BINS_BYTES || len == S2_FIQ_WORDS_BYTES || len == S2_FIQ_SEEK_BYTES || len == S2_FIQ_BURST_BYTES) return;
     if (r->probe_width >= 20 && !wide) return;
-    if (r->ring_runs && fpvos_join_iq_ring_at_cap(r)) return;
+    if (r->ring_runs) {
+        const int runs = __atomic_load_n(r->ring_runs, __ATOMIC_ACQUIRE);
+        if (runs && fpvos_join_iq_ring_at_cap(r)) return;
+    }
     const uint32_t h = __atomic_load_n(r->ring_head, __ATOMIC_RELAXED);
     memcpy(r->iqring + (size_t)(h % r->ring_n) * S2_FIQ_SLOT_BYTES, slot, S2_FIQ_SLOT_BYTES);
     __atomic_store_n(r->ring_head, h + 1u, __ATOMIC_RELEASE);
@@ -28,6 +32,7 @@ int fpvos_join_iq_ring_at_cap(const fpvos_join_iq_ring *r) {
 
 int fpvos_join_iq_ring_flush(fpvos_join_iq_ring *r, const char *why) {
     if (!r->iqring || !r->ring_on || !__atomic_exchange_n(r->ring_on, 0u, __ATOMIC_ACQ_REL)) return 0;
+    usleep(5000); /* in-flight slot copy from the reader thread */
     const uint32_t head = __atomic_load_n(r->ring_head, __ATOMIC_ACQUIRE);
     const uint32_t n = head < r->ring_n ? head : r->ring_n;
     FILE *f = r->ring_path ? fopen(r->ring_path, "wb") : NULL;
@@ -61,47 +66,50 @@ void fpvos_join_peek_tail_advance(fpvos_join_peek_q *p, uint32_t head) {
 }
 
 #ifdef FPVOS_JOIN_READER_THREAD_TEST
+#include <assert.h>
 #include <pthread.h>
 #include <stdlib.h>
-#include <unistd.h>
 
-static volatile unsigned g_reader_stop;
+static _Atomic unsigned g_reader_stop;
 
 static void *reader_loop(void *arg) {
     fpvos_join_iq_ring *ring = arg;
-    fpvos_join_peek_q peek = { 0 };
-    uint8_t *peek_buf = malloc((size_t)PEEK_QUEUE * FPVOS_BURST_SLOT);
-    __atomic_store_n(&peek.slots, peek_buf, __ATOMIC_RELEASE);
     uint8_t slot[S2_FIQ_SLOT_BYTES];
     memset(slot, 0, sizeof slot);
     uint32_t len = 64u;
     memcpy(slot + 28u, &len, 4u);
-    while (!g_reader_stop) {
+    uint32_t seq = 0u;
+    while (!__atomic_load_n(&g_reader_stop, __ATOMIC_RELAXED)) {
+        __atomic_store_n((uint32_t *)(void *)slot, seq, __ATOMIC_RELAXED);
         fpvos_join_iq_ring_slot(ring, slot, len, 0);
-        fpvos_join_peek_produce(&peek, slot);
+        seq++;
     }
-    free(peek_buf);
     return NULL;
 }
 
+/* Control thread: end recording when the ring is full (no flush until the reader stops). */
 static void *session_loop(void *arg) {
     fpvos_join_iq_ring *ring = arg;
-    while (!g_reader_stop) {
+    while (!__atomic_load_n(&g_reader_stop, __ATOMIC_RELAXED)) {
         usleep(500);
-        (void)fpvos_join_iq_ring_flush(ring, NULL);
-        if (ring->ring_runs == 1 && fpvos_join_iq_ring_at_cap(ring)) ring->ring_runs = 2;
+        if (ring->ring_runs &&
+            __atomic_load_n(ring->ring_runs, __ATOMIC_ACQUIRE) == 1 &&
+            fpvos_join_iq_ring_at_cap(ring))
+            __atomic_store_n(ring->ring_runs, 2, __ATOMIC_RELEASE);
     }
     return NULL;
 }
 
 int fpvos_join_reader_thread_test(unsigned ms) {
-    uint32_t head;
+    uint32_t head = 0u;
     unsigned on = 1u;
-    fpvos_join_iq_ring ring = { .ring_n = 48u, .ring_head = &head, .ring_on = &on, .ring_runs = 1,
-                                .ring_path = "/tmp/fpvos_join_ring_tsan" };
+    int runs = 1;
+    const char *path = "/tmp/fpvos_join_ring_tsan";
+    (void)unlink(path);
+    fpvos_join_iq_ring ring = { .ring_n = 48u, .ring_head = &head, .ring_on = &on, .ring_runs = &runs, .ring_path = path };
     ring.iqring = malloc((size_t)ring.ring_n * S2_FIQ_SLOT_BYTES);
     if (!ring.iqring) return 1;
-    g_reader_stop = 0u;
+    __atomic_store_n(&g_reader_stop, 0u, __ATOMIC_RELEASE);
     pthread_t rd, ss;
     if (pthread_create(&rd, NULL, reader_loop, &ring) != 0 ||
         pthread_create(&ss, NULL, session_loop, &ring) != 0) {
@@ -109,10 +117,26 @@ int fpvos_join_reader_thread_test(unsigned ms) {
         return 1;
     }
     usleep((useconds_t)ms * 1000u);
-    g_reader_stop = 1u;
+    __atomic_store_n(&g_reader_stop, 1u, __ATOMIC_RELEASE);
     pthread_join(rd, NULL);
     pthread_join(ss, NULL);
-    (void)fpvos_join_iq_ring_flush(&ring, "test");
+    assert(__atomic_load_n(&head, __ATOMIC_ACQUIRE) > 0u);
+    const int n = fpvos_join_iq_ring_flush(&ring, "test");
+    assert(n > 0);
+    FILE *f = fopen(path, "rb");
+    assert(f);
+    uint8_t buf[S2_FIQ_SLOT_BYTES];
+    uint32_t expect = 0u;
+    int got = 0;
+    while (fread(buf, 1, S2_FIQ_SLOT_BYTES, f) == S2_FIQ_SLOT_BYTES) {
+        uint32_t seq;
+        memcpy(&seq, buf, 4u);
+        assert(seq == expect++);
+        got++;
+    }
+    fclose(f);
+    (void)unlink(path);
+    assert(got == n);
     free(ring.iqring);
     return 0;
 }

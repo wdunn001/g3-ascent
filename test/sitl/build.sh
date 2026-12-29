@@ -72,7 +72,7 @@ cc_to gog/ap_fpvos.o "$OUT/o/ap_fpvos.c" "${GOG[@]}"
 for f in radio usb host; do cc_to "gog/$f.o" "test/sitl/gog/$f.c" "${GOG[@]}" "${WARN[@]}" -I"$TG/device/sdk" -O3; done
 cc_to gog/dsp.o test/sitl/gog/dsp.c "${GOG[@]}" "${WARN[@]}" -O3
 # ---- the goggles' Linux: fpvos_view's receiver ----
-HOST=(fpvos_join fpvos_rx s2_loader fpvos_session fpvos_view fpvos_osd_link fpvos_tx_cal fpvos_cmd_txcal ar8030_stream)
+HOST=(fpvos_join fpvos_join_reader fpvos_rx s2_loader fpvos_session fpvos_view fpvos_osd_link fpvos_tx_cal fpvos_cmd_txcal ar8030_stream)
 for f in "${HOST[@]}"; do
     # (gog/host.c has the two that go to the boot loader of the real thing)
     cc_to "host/$f.o" "service/$f.c" "${GOG[@]}" -I"$TG/device/sdk" -D__ANDROID__=1 $([ $f = s2_loader ] && echo -Ds2_radio_load_volatile=real_load -Ds2_radio_stock=real_stock)

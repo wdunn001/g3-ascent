@@ -15,7 +15,7 @@ typedef struct {
     uint32_t         ring_n;
     uint32_t        *ring_head; /* atomics on the join_ctx fields */
     unsigned        *ring_on;
-    int              ring_runs;
+    int             *ring_runs;
     const char      *ring_path;
     int              probe_width;
 } fpvos_join_iq_ring;

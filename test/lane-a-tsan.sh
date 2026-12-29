@@ -24,8 +24,14 @@ try_tsan() {
     return 1
   fi
   /tmp/fpvos_thread_tsan_test
-  return 0
 }
+
+JOIN_SYNTAX=(
+  -std=c11 -Wall -Wextra -Werror -fsyntax-only
+  -Iinclude -Igen -I"${TG_SDK}" -D__ANDROID__
+  service/fpvos_join.c
+)
+cc "${JOIN_SYNTAX[@]}"
 
 if try_tsan; then
   echo "lane-a-tsan: thread sanitizer run OK"

@@ -149,11 +149,11 @@ static void status_write(int with_pid, const char *tone, const char *value, cons
 #ifdef FPVOS_SESSION_THREAD_TEST
 #include <unistd.h>
 
-static volatile unsigned g_session_stop;
+static _Atomic unsigned g_session_stop;
 
 static void *session_status_worker(void *unused) {
     (void)unused;
-    while (!g_session_stop) {
+    while (!__atomic_load_n(&g_session_stop, __ATOMIC_RELAXED)) {
         fpvos_session_status("amber", "Video", "stress", "Video", 2);
         usleep(300);
     }
@@ -162,12 +162,12 @@ static void *session_status_worker(void *unused) {
 
 int fpvos_session_thread_test(unsigned ms) {
     fpvos_session_status_on();
-    g_session_stop = 0u;
+    __atomic_store_n(&g_session_stop, 0u, __ATOMIC_RELEASE);
     pthread_t t[4];
     for (int i = 0; i < 4; i++)
         if (pthread_create(&t[i], NULL, session_status_worker, NULL) != 0) return 1;
     usleep((useconds_t)ms * 1000u);
-    g_session_stop = 1u;
+    __atomic_store_n(&g_session_stop, 1u, __ATOMIC_RELEASE);
     for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
     return 0;
 }
