@@ -27,4 +27,14 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude \
   test/ar8030_burst_symbol_eq_test.c -lm -o /tmp/ar8030_burst_symbol_eq_test
 /tmp/ar8030_burst_symbol_eq_test
 
+cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude \
+  $BURST_LIBS $BURST_TEST_SRC -DFPVOS_BURST_LIB \
+  test/ar8030_burst_symbol_paths_test.c -lm -o /tmp/ar8030_burst_symbol_paths_test
+/tmp/ar8030_burst_symbol_paths_test
+
+cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude \
+  $BURST_LIBS $BURST_TEST_SRC -DFPVOS_BURST_LIB \
+  test/ar8030_burst_tracking_exhaustive_test.c -lm -o /tmp/ar8030_burst_tracking_exhaustive_test
+/tmp/ar8030_burst_tracking_exhaustive_test
+
 python3 test/ar8030_burst_header_check.py
