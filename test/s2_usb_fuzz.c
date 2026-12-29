@@ -70,6 +70,7 @@ static dev_page *g_dev_pg[DEV_PG_BUCKETS];
 
 static int g_rsp_magic, g_rsp_bad_cmd, g_rsp_status;
 static int g_rsp_len_override;
+static int g_tune_status_once;
 static int g_bulk_out_fail;
 static int g_fail_data_after;
 static int g_bulk_short_left;
@@ -247,9 +248,14 @@ static int handle_bulk_in(struct usbdevfs_bulktransfer *b) {
             return (int)sizeof stale;
         }
         struct fpvs_rsp_sim rsp;
+        uint32_t rsp_status = (uint32_t)g_rsp_status;
+        if (g_req.cmd == FPVS_CMD_TUNE_5G && g_tune_status_once > 0) {
+            rsp_status = (uint32_t)g_tune_status_once;
+            g_tune_status_once = 0;
+        }
         rsp.magic = (uint32_t)g_rsp_magic;
         rsp.cmd = g_rsp_bad_cmd ? g_req.cmd + 1u : g_req.cmd;
-        rsp.status = (uint32_t)g_rsp_status;
+        rsp.status = rsp_status;
         rsp.len = rsp_payload_len(&g_req);
         memcpy(b->data, &rsp, sizeof rsp);
         if (g_req.cmd != FPVS_CMD_WRSHM) {
@@ -449,6 +455,7 @@ static void sim_reset(void) {
     g_rsp_bad_cmd = 0;
     g_rsp_status = 0;
     g_rsp_len_override = -1;
+    g_tune_status_once = 0;
     g_bulk_out_fail = 0;
     g_fail_data_after = 0;
     g_bulk_short_left = 0;
@@ -632,9 +639,11 @@ static void fuzz_xfer(unsigned kind, uint32_t param) {
         (void)s2_bridge_dsp_status(w, 500);
         break;
     }
-    case 13:
-        (void)s2_bridge_sched_stop(NULL, 600);
+    case 13: {
+        s2_sched_tlm tlm;
+        (void)s2_bridge_sched_stop(&tlm, 600);
         break;
+    }
     default:
         break;
     }
@@ -656,9 +665,8 @@ static void regression_tune_ipc_diag(void) {
     usb_sysfs_setup();
     uint32_t magic = 0xdeadbeefu;
     dev_write((uint32_t)TG_S2DSP_IPC_TABLE_BASE, &magic, sizeof magic);
-    g_rsp_status = 1;
+    g_tune_status_once = 1;
     assert(s2_bridge_tune_5g(5800u, 0u, NULL, 1200) < 0);
-    g_rsp_status = 0;
 }
 
 static void regression_dsp_report(void) {
@@ -724,6 +732,19 @@ static void regression_xfer_fail_data(void) {
     assert(s2_bridge_write_shm(shm_addr(0xa000u), b, sizeof b, 400) < 0);
 }
 
+static void regression_sched_tlm_ext(void) {
+    sim_reset();
+    usb_sysfs_setup();
+    s2_sched_tlm tlm;
+    memset(&tlm, 0, sizeof tlm);
+    assert(s2_bridge_sched_stop(&tlm, 600) == 0);
+    assert(tlm.enabled == 1u);
+    assert(tlm.duplex_writes == 9u);
+    assert(tlm.duplex_rejects == 2u);
+    assert(tlm.txdfe_hold == 1u);
+    assert(tlm.heartbeat == 4u);
+}
+
 static void assert_hit(const struct s2_fuzz_usb_hit *h) {
     assert(h->wire_full);
     assert(h->wire_words);
@@ -768,6 +789,7 @@ int main(void) {
     regression_stale_discarded();
     regression_zlp_payload();
     regression_xfer_fail_data();
+    regression_sched_tlm_ext();
 
     static const uint32_t pays[] = {
         S2_FIQ_WORDS_BYTES, (uint32_t)S2_FIQ_BURST_BYTES, S2_FIQ_DDC_BYTES,
