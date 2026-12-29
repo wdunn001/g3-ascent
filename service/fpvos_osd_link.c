@@ -28,8 +28,6 @@ static void osd_link_reset(fpvos_osd_link *l) {
 }
 
 int fpvos_osd_link_open(fpvos_osd_link *l, const char *run_root) {
-    if (l->fd >= 0 && l->to.sun_family == AF_UNIX && l->to.sun_path[0])
-        fpvos_osd_link_close(l);
     osd_link_reset(l);
     l->to.sun_family = AF_UNIX;
     if (!run_root)

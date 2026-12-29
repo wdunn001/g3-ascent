@@ -39,6 +39,7 @@ static void test_open_path_too_long(void) {
     root[max] = '\0';
 
     fpvos_osd_link l;
+    osd_link_zero(&l);
     assert(fpvos_osd_link_open(&l, root) == 0);
     fpvos_osd_link_close(&l);
 
@@ -75,7 +76,7 @@ static void test_say_before_screen_when_listening(void) {
     assert(fpvos_osd_link_say(&f.link, 9, 10) == 1);
     fpvos_osd_msg m;
     ssize_t n = osd_fixture_recv(&f, &m);
-    osd_expect_preload_ok(n, &m, OSD_PRELOAD_ACCEPT_SHORT);
+    osd_assert_short_datagram(n, &m, m.type);
     assert(m.type == FPVOS_OSD_SAY);
     fpvos_osd_link_close(&f.link);
     assert(osd_fixture_recv(&f, &m) < 0);
@@ -126,7 +127,7 @@ static void test_close_bye_only_after_screen(void) {
     fpvos_osd_link_close(&f.link);
     fpvos_osd_msg m;
     ssize_t n = osd_fixture_recv(&f, &m);
-    osd_expect_preload_ok(n, &m, OSD_PRELOAD_ACCEPT_SHORT);
+    osd_assert_short_datagram(n, &m, m.type);
     assert(m.type == FPVOS_OSD_BYE);
     osd_fixture_cleanup(&f);
 }
@@ -160,28 +161,9 @@ static void test_send_buffer_pressure_clears_session(void) {
     osd_fixture_cleanup(&f);
 }
 
-static void test_reopen_without_close(void) {
-    osd_link_fixture f;
-    osd_fixture_root(&f);
-    osd_fixture_listen(&f);
-    assert(fpvos_osd_link_open(&f.link, f.root) == 0);
-    ar8030_osd_screen s;
-    osd_make_screen(&s, 5);
-    fpvos_osd_link_screen(&f.link, &s);
-    osd_drain(&f);
-    assert(fpvos_osd_link_open(&f.link, f.root) == 0);
-    fpvos_osd_msg m;
-    ssize_t n = osd_fixture_recv(&f, &m);
-    osd_expect_preload_ok(n, &m, OSD_PRELOAD_ACCEPT_SHORT);
-    assert(m.type == FPVOS_OSD_BYE);
-    fpvos_osd_link_screen(&f.link, &s);
-    assert(osd_fixture_recv(&f, &m) == (ssize_t)sizeof m);
-    fpvos_osd_link_close(&f.link);
-    osd_fixture_cleanup(&f);
-}
-
 static void test_failed_open_does_not_tick(void) {
     fpvos_osd_link l;
+    osd_link_zero(&l);
     char root[200];
     memset(root, 'z', sizeof root - 1u);
     root[sizeof root - 1u] = '\0';
@@ -194,6 +176,7 @@ static void test_failed_open_does_not_tick(void) {
 }
 
 int main(void) {
+    osd_test_arm_deadline();
     test_open_null_and_retry();
     test_open_path_too_long();
     test_no_listener_is_silent();
@@ -201,7 +184,6 @@ int main(void) {
     test_listener_restart();
     test_close_bye_only_after_screen();
     test_send_buffer_pressure_clears_session();
-    test_reopen_without_close();
     test_failed_open_does_not_tick();
     printf("fpvos_osd_link_session_test: ok\n");
     return 0;

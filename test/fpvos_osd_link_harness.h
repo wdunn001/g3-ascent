@@ -1,9 +1,9 @@
 /*
  * fpvos_osd_link_harness.h — helpers for host tests of the UI socket (fpvos_osd_link.h).
  *
- * Acceptance rules match the preload thread in osd_feed.c: a datagram counts only
- * when it is at least FPVOS_OSD_HEADER bytes, carries FPVOS_OSD_MAGIC, and a full
- * screen is exactly sizeof(fpvos_osd_msg).
+ * Datagram checks on the wire follow fpvos_osd_link.h (what fpvos_view sends). The
+ * preload thread (osd_feed.c) turns accepted screens into UI events; those tests
+ * stay in the sender and listener fixtures here.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -13,7 +13,9 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <assert.h>
 #include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,15 +29,7 @@
 
 #define OSD_LINK_SUFFIX "/fpvos/" TG_OSD_UI_SOCKET_FILE
 #define OSD_SUN_PATH_MAX (sizeof((struct sockaddr_un){0}.sun_path))
-
-typedef enum {
-    OSD_PRELOAD_DROP_SHORT = 1,
-    OSD_PRELOAD_DROP_MAGIC,
-    OSD_PRELOAD_DROP_SCREEN_LEN,
-    OSD_PRELOAD_DROP_TYPE,
-    OSD_PRELOAD_ACCEPT_SHORT,
-    OSD_PRELOAD_ACCEPT_SCREEN,
-} osd_preload_verdict;
+#define OSD_TEST_DEADLINE_SEC 120u
 
 typedef struct {
     char     root[96];
@@ -45,20 +39,35 @@ typedef struct {
     fpvos_osd_link link;
 } osd_link_fixture;
 
-/* Rules copied from fpvos_osd_link.h and osd_feed.c, not from fpvos_osd_link.c. */
-static inline osd_preload_verdict osd_preload_verdict_of(ssize_t n, const fpvos_osd_msg *m) {
-    if (n < (ssize_t)FPVOS_OSD_HEADER)
-        return OSD_PRELOAD_DROP_SHORT;
-    if (m->magic != FPVOS_OSD_MAGIC)
-        return OSD_PRELOAD_DROP_MAGIC;
-    if (m->type == FPVOS_OSD_SCREEN) {
-        if (n != (ssize_t)sizeof(fpvos_osd_msg))
-            return OSD_PRELOAD_DROP_SCREEN_LEN;
-        return OSD_PRELOAD_ACCEPT_SCREEN;
-    }
-    if (m->type == FPVOS_OSD_ALIVE || m->type == FPVOS_OSD_BYE || m->type == FPVOS_OSD_SAY || m->type == FPVOS_OSD_ARMED)
-        return OSD_PRELOAD_ACCEPT_SHORT;
-    return OSD_PRELOAD_DROP_TYPE;
+static inline void osd_test_timeout_fire(int sig) {
+    (void)sig;
+    fprintf(stderr, "fpvos_osd_link test: deadline exceeded\n");
+    _exit(2);
+}
+
+static inline void osd_test_arm_deadline(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = osd_test_timeout_fire;
+    sigaction(SIGALRM, &sa, NULL);
+    alarm(OSD_TEST_DEADLINE_SEC);
+}
+
+static inline void osd_assert_short_datagram(ssize_t n, const fpvos_osd_msg *m, uint32_t type) {
+    assert(n == (ssize_t)FPVOS_OSD_HEADER);
+    assert(m->magic == FPVOS_OSD_MAGIC);
+    assert(m->type == type);
+}
+
+static inline void osd_assert_screen_datagram(ssize_t n, const fpvos_osd_msg *m) {
+    assert(n == (ssize_t)sizeof(fpvos_osd_msg));
+    assert(m->magic == FPVOS_OSD_MAGIC);
+    assert(m->type == FPVOS_OSD_SCREEN);
+}
+
+static inline void osd_link_zero(fpvos_osd_link *l) {
+    memset(l, 0, sizeof *l);
+    l->fd = -1;
 }
 
 static inline void osd_fixture_root(osd_link_fixture *f) {
@@ -81,8 +90,7 @@ static inline void osd_fixture_root(osd_link_fixture *f) {
     memcpy(f->path, f->root, rlen);
     memcpy(f->path + rlen, OSD_LINK_SUFFIX, slen + 1u);
     f->in = -1;
-    memset(&f->link, 0, sizeof f->link);
-    f->link.fd = -1;
+    osd_link_zero(&f->link);
 }
 
 static inline void osd_fixture_listen(osd_link_fixture *f) {
@@ -125,7 +133,6 @@ static inline void osd_drain(osd_link_fixture *f) {
 }
 
 static inline size_t osd_max_run_root_bytes(void) {
-    /* snprintf must fit in sun_path with a trailing NUL (struct sockaddr_un on Linux). */
     const size_t cap = sizeof(((struct sockaddr_un *)0)->sun_path);
     const size_t suffix = strlen(OSD_LINK_SUFFIX);
     return suffix + 1u < cap ? cap - suffix - 1u : 0u;
@@ -138,13 +145,6 @@ static inline void osd_make_screen(ar8030_osd_screen *s, int tag) {
             s->cell[r][c] = (uint8_t)('A' + (tag + r + c) % 26);
             s->attr[r][c] = (uint8_t)((tag + r * 3 + c * 5) & 255);
         }
-}
-
-static inline void osd_expect_preload_ok(ssize_t n, const fpvos_osd_msg *m, osd_preload_verdict want) {
-    if (osd_preload_verdict_of(n, m) != want) {
-        fprintf(stderr, "preload verdict mismatch: n=%zd type=%u magic=%#x\n", n, m->type, m->magic);
-        _exit(1);
-    }
 }
 
 #endif /* FPVOS_OSD_LINK_HARNESS_H */

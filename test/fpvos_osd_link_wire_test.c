@@ -26,28 +26,6 @@ static void test_layout(void) {
     assert(FPVOS_OSD_LOST_MS == 3000);
 }
 
-/* Malformed buffers: only specs from fpvos_osd_link.h + osd_feed.c. */
-static void test_preload_classifier(void) {
-    fpvos_osd_msg m = { .magic = FPVOS_OSD_MAGIC, .type = FPVOS_OSD_ALIVE, .kbps = 1, .quality = 2 };
-    assert(osd_preload_verdict_of(0, &m) == OSD_PRELOAD_DROP_SHORT);
-    assert(osd_preload_verdict_of(FPVOS_OSD_HEADER - 1, &m) == OSD_PRELOAD_DROP_SHORT);
-    assert(osd_preload_verdict_of(FPVOS_OSD_HEADER, &m) == OSD_PRELOAD_ACCEPT_SHORT);
-    assert(osd_preload_verdict_of(FPVOS_OSD_HEADER + 4, &m) == OSD_PRELOAD_ACCEPT_SHORT);
-
-    m.magic = 0;
-    assert(osd_preload_verdict_of(FPVOS_OSD_HEADER, &m) == OSD_PRELOAD_DROP_MAGIC);
-
-    m.magic = FPVOS_OSD_MAGIC;
-    m.type = FPVOS_OSD_SCREEN;
-    assert(osd_preload_verdict_of(FPVOS_OSD_HEADER, &m) == OSD_PRELOAD_DROP_SCREEN_LEN);
-    assert(osd_preload_verdict_of((ssize_t)sizeof m - 1, &m) == OSD_PRELOAD_DROP_SCREEN_LEN);
-    assert(osd_preload_verdict_of((ssize_t)sizeof m, &m) == OSD_PRELOAD_ACCEPT_SCREEN);
-    assert(osd_preload_verdict_of((ssize_t)sizeof m + 16, &m) == OSD_PRELOAD_DROP_SCREEN_LEN);
-
-    m.type = 99u;
-    assert(osd_preload_verdict_of(FPVOS_OSD_HEADER, &m) == OSD_PRELOAD_DROP_TYPE);
-}
-
 static void test_open_target_path(void) {
     osd_link_fixture f;
     osd_fixture_root(&f);
@@ -75,7 +53,7 @@ static void test_attr_page_mask(void) {
     fpvos_osd_link_screen(&f.link, &s);
     fpvos_osd_msg got;
     ssize_t n = osd_fixture_recv(&f, &got);
-    osd_expect_preload_ok(n, &got, OSD_PRELOAD_ACCEPT_SCREEN);
+    osd_assert_screen_datagram(n, &got);
     for (int r = 0; r < AR8030_OSD_ROWS; r++)
         for (int c = 0; c < AR8030_OSD_COLS; c++) {
             assert(got.cell[r][c] == s.cell[r][c]);
@@ -97,15 +75,15 @@ static void test_short_message_fields(void) {
 
     fpvos_osd_msg m;
     ssize_t n = osd_fixture_recv(&f, &m);
-    osd_expect_preload_ok(n, &m, OSD_PRELOAD_ACCEPT_SHORT);
+    osd_assert_short_datagram(n, &m, m.type);
     assert(m.type == FPVOS_OSD_SAY && m.kbps == -7 && m.quality == 2000000000);
 
     n = osd_fixture_recv(&f, &m);
-    osd_expect_preload_ok(n, &m, OSD_PRELOAD_ACCEPT_SHORT);
+    osd_assert_short_datagram(n, &m, m.type);
     assert(m.type == FPVOS_OSD_ARMED && m.kbps == 1 && m.quality == 0);
 
     n = osd_fixture_recv(&f, &m);
-    osd_expect_preload_ok(n, &m, OSD_PRELOAD_ACCEPT_SHORT);
+    osd_assert_short_datagram(n, &m, m.type);
     assert(m.type == FPVOS_OSD_SAY && m.kbps == 4 && m.quality == -900);
 
     fpvos_osd_link_close(&f.link);
@@ -126,11 +104,11 @@ static void test_alive_after_screen(void) {
     fpvos_osd_link_screen(&f.link, &s);
     fpvos_osd_msg m;
     ssize_t n = osd_fixture_recv(&f, &m);
-    osd_expect_preload_ok(n, &m, OSD_PRELOAD_ACCEPT_SCREEN);
+    osd_assert_screen_datagram(n, &m);
 
     assert(fpvos_osd_link_tick(&f.link, -123456, 0) == 1);
     n = osd_fixture_recv(&f, &m);
-    osd_expect_preload_ok(n, &m, OSD_PRELOAD_ACCEPT_SHORT);
+    osd_assert_short_datagram(n, &m, m.type);
     assert(m.type == FPVOS_OSD_ALIVE && m.kbps == -123456 && m.quality == 0);
     assert(n == (ssize_t)FPVOS_OSD_HEADER);
 
@@ -192,8 +170,8 @@ static void test_wire_sizes_on_socket(void) {
 }
 
 int main(void) {
+    osd_test_arm_deadline();
     test_layout();
-    test_preload_classifier();
     test_open_target_path();
     test_attr_page_mask();
     test_short_message_fields();

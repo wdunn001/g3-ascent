@@ -7,12 +7,16 @@ cd "$ROOT"
 
 OSD_CC=(cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen)
 OSD_OBJ=(service/fpvos_osd_link.c -lpthread)
+OSD_TIMEOUT=(timeout "${OSD_TEST_DEADLINE_SEC:-120}")
 
 "${OSD_CC[@]}" test/fpvos_osd_link_wire_test.c "${OSD_OBJ[@]}" -o /tmp/fpvos_osd_link_wire_test
-/tmp/fpvos_osd_link_wire_test
+"${OSD_TIMEOUT[@]}" /tmp/fpvos_osd_link_wire_test
 
 "${OSD_CC[@]}" test/fpvos_osd_link_session_test.c "${OSD_OBJ[@]}" -o /tmp/fpvos_osd_link_session_test
-/tmp/fpvos_osd_link_session_test
+"${OSD_TIMEOUT[@]}" /tmp/fpvos_osd_link_session_test
 
 "${OSD_CC[@]}" test/fpvos_osd_link_boundary_test.c "${OSD_OBJ[@]}" -o /tmp/fpvos_osd_link_boundary_test
-/tmp/fpvos_osd_link_boundary_test
+"${OSD_TIMEOUT[@]}" /tmp/fpvos_osd_link_boundary_test
+
+"${OSD_CC[@]}" test/fpvos_osd_link_disconnect_test.c "${OSD_OBJ[@]}" -o /tmp/fpvos_osd_link_disconnect_test
+"${OSD_TIMEOUT[@]}" /tmp/fpvos_osd_link_disconnect_test

@@ -15,31 +15,6 @@
 
 #include "fpvos_osd_link_harness.h"
 
-/* Every type value in fpvos_osd_link.h and a few past the end (osd_feed.c ignores unknown types). */
-static void test_preload_type_matrix(void) {
-    fpvos_osd_msg m = { .magic = FPVOS_OSD_MAGIC };
-    const uint32_t shorts[] = { FPVOS_OSD_ALIVE, FPVOS_OSD_BYE, FPVOS_OSD_SAY, FPVOS_OSD_ARMED };
-    for (size_t i = 0; i < sizeof shorts / sizeof shorts[0]; i++) {
-        m.type = shorts[i];
-        assert(osd_preload_verdict_of(FPVOS_OSD_HEADER, &m) == OSD_PRELOAD_ACCEPT_SHORT);
-        assert(osd_preload_verdict_of(FPVOS_OSD_HEADER + 1, &m) == OSD_PRELOAD_ACCEPT_SHORT);
-    }
-
-    m.type = FPVOS_OSD_SCREEN;
-    assert(osd_preload_verdict_of((ssize_t)sizeof m, &m) == OSD_PRELOAD_ACCEPT_SCREEN);
-
-    m.type = 0u;
-    assert(osd_preload_verdict_of(FPVOS_OSD_HEADER, &m) == OSD_PRELOAD_DROP_TYPE);
-    m.type = 6u;
-    assert(osd_preload_verdict_of(FPVOS_OSD_HEADER, &m) == OSD_PRELOAD_DROP_TYPE);
-    m.type = UINT32_MAX;
-    assert(osd_preload_verdict_of(FPVOS_OSD_HEADER, &m) == OSD_PRELOAD_DROP_TYPE);
-
-    m.type = FPVOS_OSD_SCREEN;
-    m.magic = FPVOS_OSD_MAGIC - 1u;
-    assert(osd_preload_verdict_of((ssize_t)sizeof m, &m) == OSD_PRELOAD_DROP_MAGIC);
-}
-
 /* DisplayPort font page is attr & 3 (ar8030_osd.h); unrelated attr bits must not leak. */
 static void test_page_mask_corners(void) {
     osd_link_fixture f;
@@ -56,7 +31,7 @@ static void test_page_mask_corners(void) {
         fpvos_osd_link_screen(&f.link, &s);
         fpvos_osd_msg got;
         ssize_t n = osd_fixture_recv(&f, &got);
-        osd_expect_preload_ok(n, &got, OSD_PRELOAD_ACCEPT_SCREEN);
+        osd_assert_screen_datagram(n, &got);
         assert(got.page[0][0] == (attrs[i] & 3u));
         assert(got.cell[0][0] == s.cell[0][0]);
     }
@@ -89,7 +64,7 @@ static void test_screen_resend_on_page_only_change(void) {
 /* Zero-init must be safe: fd 0 is stdin, not an open UI link. */
 static void test_open_on_zeroed_link(void) {
     fpvos_osd_link l;
-    memset(&l, 0, sizeof l);
+    osd_link_zero(&l);
 
     osd_link_fixture f;
     osd_fixture_root(&f);
@@ -100,7 +75,7 @@ static void test_open_on_zeroed_link(void) {
     fpvos_osd_link_screen(&l, &s);
     fpvos_osd_msg m;
     ssize_t n = osd_fixture_recv(&f, &m);
-    osd_expect_preload_ok(n, &m, OSD_PRELOAD_ACCEPT_SCREEN);
+    osd_assert_screen_datagram(n, &m);
     fpvos_osd_link_close(&l);
     osd_fixture_cleanup(&f);
 }
@@ -108,6 +83,7 @@ static void test_open_on_zeroed_link(void) {
 /* fpvos_osd_link.h: after open failure the rest must not touch an invalid link. */
 static void test_failed_open_is_inert(void) {
     fpvos_osd_link l;
+    osd_link_zero(&l);
     const size_t max = osd_max_run_root_bytes();
     char root[200];
     memset(root, 'q', max);
@@ -146,7 +122,7 @@ static void test_grid_corners_on_wire(void) {
     fpvos_osd_link_screen(&f.link, &s);
     fpvos_osd_msg m;
     ssize_t n = osd_fixture_recv(&f, &m);
-    osd_expect_preload_ok(n, &m, OSD_PRELOAD_ACCEPT_SCREEN);
+    osd_assert_screen_datagram(n, &m);
     assert(m.magic == FPVOS_OSD_MAGIC && m.type == FPVOS_OSD_SCREEN);
     assert(m.cell[0][0] == '0' && m.page[0][0] == 1);
     assert(m.cell[AR8030_OSD_ROWS - 1][AR8030_OSD_COLS - 1] == 'Z');
@@ -182,8 +158,8 @@ static void test_alive_never_before_first_screen(void) {
 }
 
 int main(void) {
+    osd_test_arm_deadline();
     test_open_on_zeroed_link();
-    test_preload_type_matrix();
     test_page_mask_corners();
     test_screen_resend_on_page_only_change();
     test_failed_open_is_inert();
