@@ -1,8 +1,8 @@
 /*
- * session_fuzz.c — deterministic fuzz of the session command line and state files fpvos_session.c reads (ASan/UBSan).
+ * session_fuzz.c — deterministic structured fuzz of cmd_session() and state files fpvos_session.c reads (ASan/UBSan).
  *
- * Each round builds settings and data-directory files with structured fields and noise, then calls the session helpers.
- * Counters in fpvos_session.c must all be non-zero afterward.
+ * The test drives real session code paths (including child argv construction and tgd exec path), while mutating settings
+ * and data files with long/truncated/binary inputs.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -27,7 +27,8 @@
 #include "fpvos_view_internal.h"
 #include "tg_fpvos_contract.h"
 
-#define ROUNDS 2500u
+#define ROUNDS 1200u
+#define RUN_ROOTS_MAX 16u
 
 volatile sig_atomic_t g_stop;
 
@@ -35,19 +36,21 @@ static uint32_t g_rng;
 static char g_data[] = "/tmp/session_fuzz_data_XXXXXX";
 static char g_settings[] = "/tmp/session_fuzz_set_XXXXXX";
 static char g_tgd[] = "/tmp/session_fuzz_tgd_XXXXXX";
-static char g_run[] = "/tmp/session_fuzz_run_XXXXXX";
+static char g_run[128];
+static char g_run_roots[RUN_ROOTS_MAX][128];
+static size_t g_run_roots_n;
 
 const char *fpvos_run_root(void) { return g_run; }
 
-static const char *k_width_v[] = { "", "5 MHz\n", "20 MHz\n", "40 MHz\n", "999 MHz\n", "7\n" };
-static const char *k_air_v[] = { "", "25 mW\n", "Up to 500 mW\n", "Keep\n", "200 mW\n", "Up to 4 W\n" };
-static const char *k_video_v[] = { "", "1280x720@60\n", "1920x1080@60\n", "bad\n", "1280x720@999\n" };
-static const char *k_power_v[] = { "", "25\n", "101\n", "501\n", "-1\n", "99999\n" };
-static const char *k_mcs_v[] = { "MCS 8\n", "MCS 0\n", "MCS 99\n" };
-static const char *k_profile_v[] = { "Low latency\n", "Quality\n", "Balanced\n" };
-static const char *k_strips_v[] = { "Off\n", "3\n", "4\n", "9\n" };
-static const char *k_wb_v[] = { "Auto\n", "Temperature\n", "Lock current\n" };
-static const char *k_kelvin_v[] = { "5500\n", "2000\n", "12000\n", "4300\n" };
+static const char *k_width_v[] = { "5 MHz", "20 MHz", "40 MHz", "999 MHz", "7", "" };
+static const char *k_air_v[] = { "25 mW", "Up to 500 mW", "Keep", "200 mW", "Up to 4 W", "" };
+static const char *k_video_v[] = { "1280x720@60", "1920x1080@60", "bad", "1280x720@999", "" };
+static const char *k_power_v[] = { "25\n", "101\n", "501\n", "-1\n", "99999\n", "" };
+static const char *k_mcs_v[] = { "MCS 8", "MCS 0", "MCS 99" };
+static const char *k_profile_v[] = { "Low latency", "Quality", "Balanced" };
+static const char *k_strips_v[] = { "Off", "3", "4", "9" };
+static const char *k_wb_v[] = { "Auto", "Temperature", "Lock current" };
+static const char *k_kelvin_v[] = { "5500", "2000", "12000", "4300", "99999" };
 static const char *k_channels[] = { "15\n", "23\n", "24\n", "25\n", "99\n", "-3\n", "garbage\n" };
 
 static uint32_t rnd(uint32_t n) {
@@ -58,20 +61,56 @@ static uint32_t rnd(uint32_t n) {
 }
 
 static void put(const char *path, const char *text) {
-    FILE *f = fopen(path, "w");
+    FILE *f = fopen(path, "wb");
     assert(f);
-    assert(fputs(text, f) >= 0 && fclose(f) == 0);
+    assert(fputs(text, f) >= 0);
+    assert(fclose(f) == 0);
 }
 
-static void write_settings(unsigned seed_mix) {
-    char buf[4096];
-    size_t n = 0;
-    buf[0] = 0;
-    static const char *k_low_v[] = { "0\n", "1\n", "x\n" };
-    static const char *k_sync_v[] = { "0\n", "1\n" };
-    static const char *k_rot_v[] = { "Off\n", "180 degrees\n", "upside\n" };
-    static const char *k_ev_v[] = { "0\n", "+0.7\n", "big\n" };
-    static const char *k_kbps_v[] = { "8 Mbps\n", "25 Mbps\n" };
+static void put_bytes(const char *path, const uint8_t *bytes, size_t n) {
+    FILE *f = fopen(path, "wb");
+    assert(f);
+    assert(fwrite(bytes, 1, n, f) == n);
+    assert(fclose(f) == 0);
+}
+
+static void rm_rf(const char *path) {
+    char cmd[384];
+    const int n = snprintf(cmd, sizeof cmd, "rm -rf '%s'", path);
+    assert(n > 0 && (size_t)n < sizeof cmd);
+    assert(system(cmd) == 0);
+}
+
+static void make_run_root(void) {
+    char root[] = "/tmp/session_fuzz_run_XXXXXX";
+    assert(mkdtemp(root));
+    assert(g_run_roots_n < RUN_ROOTS_MAX);
+    assert(snprintf(g_run, sizeof g_run, "%s", root) > 0);
+    assert(snprintf(g_run_roots[g_run_roots_n], sizeof g_run_roots[0], "%s", root) > 0);
+    g_run_roots_n++;
+}
+
+static void write_noise(FILE *f, size_t min_len, size_t max_len, int allow_nul, int with_newline) {
+    const size_t span = max_len > min_len ? (max_len - min_len + 1u) : 1u;
+    const size_t n = min_len + rnd((uint32_t)span);
+    for (size_t i = 0; i < n; i++) {
+        int b = (int)rnd(256);
+        if (!allow_nul && b == 0) b = 'x';
+        assert(fputc(b, f) != EOF);
+    }
+    if (with_newline) assert(fputc('\n', f) != EOF);
+}
+
+static void write_setting_line(FILE *f, const char *key, const char *val) {
+    assert(fprintf(f, "%s=%s\n", key, val) > 0);
+}
+
+static void write_settings(unsigned mix) {
+    static const char *k_low_v[] = { "0", "1", "x" };
+    static const char *k_sync_v[] = { "0", "1" };
+    static const char *k_rot_v[] = { "Off", "180 degrees", "upside" };
+    static const char *k_ev_v[] = { "0", "+0.7", "big" };
+    static const char *k_kbps_v[] = { "8 Mbps", "25 Mbps" };
     const struct { const char *k; const char *const *v; size_t nv; } tbl[] = {
         { TG_FPVOS_WIDTH_KEY, k_width_v, sizeof k_width_v / sizeof *k_width_v },
         { TG_FPVOS_AIR_POWER_KEY, k_air_v, sizeof k_air_v / sizeof *k_air_v },
@@ -86,50 +125,105 @@ static void write_settings(unsigned seed_mix) {
         { TG_FPVOS_EV_KEY, k_ev_v, sizeof k_ev_v / sizeof *k_ev_v },
         { TG_FPVOS_KBPS_KEY, k_kbps_v, sizeof k_kbps_v / sizeof *k_kbps_v },
     };
-    for (size_t i = 0; i < sizeof tbl / sizeof *tbl; i++)
-        if (!rnd(3u + seed_mix % 4))
-            n += (size_t)snprintf(buf + n, sizeof buf - n, "%s=%s", tbl[i].k, tbl[i].v[rnd((uint32_t)tbl[i].nv)]);
-    if (rnd(4) == 0)
-        n += (size_t)snprintf(buf + n, sizeof buf - n, "%s=%s", TG_FPVOS_WIDTH_KEY,
-                              "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n");
-    assert(n < sizeof buf);
-    put(g_settings, buf);
+    FILE *f = fopen(g_settings, "wb");
+    assert(f);
+    for (size_t i = 0; i < sizeof tbl / sizeof *tbl; i++) {
+        switch (rnd(7u + (uint32_t)(mix & 3u))) {
+        case 0:
+            break;
+        case 1:
+            write_setting_line(f, tbl[i].k, tbl[i].v[rnd((uint32_t)tbl[i].nv)]);
+            break;
+        case 2:
+            assert(fprintf(f, "%s=", tbl[i].k) > 0);
+            write_noise(f, 160u, 360u, 0, 1);
+            break;
+        case 3:
+            assert(fprintf(f, "%s\n", tbl[i].k) > 0);
+            break;
+        case 4:
+            assert(fprintf(f, "%s=", tbl[i].k) > 0);
+            write_noise(f, 20u, 60u, 1, 1);
+            break;
+        case 5:
+            write_setting_line(f, "unknown_setting", "###");
+            break;
+        default:
+            write_setting_line(f, tbl[i].k, tbl[i].v[rnd((uint32_t)tbl[i].nv)]);
+            write_setting_line(f, tbl[i].k, tbl[i].v[rnd((uint32_t)tbl[i].nv)]);
+            break;
+        }
+    }
+    for (unsigned i = 0; i < 1u + rnd(4); i++) write_noise(f, 8u, 90u, 1, rnd(2) == 0);
+    assert(fclose(f) == 0);
+}
+
+static void write_data_path(const char *name, int kind) {
+    char path[320];
+    assert(snprintf(path, sizeof path, "%s/%s", g_data, name) > 0);
+    if (kind == 0) {
+        (void)unlink(path);
+        return;
+    }
+    if (kind == 1) {
+        put(path, k_power_v[rnd((uint32_t)(sizeof k_power_v / sizeof *k_power_v))]);
+        return;
+    }
+    if (kind == 2) {
+        put(path, k_video_v[rnd((uint32_t)(sizeof k_video_v / sizeof *k_video_v))]);
+        return;
+    }
+    if (kind == 3) {
+        char conf[256];
+        assert(snprintf(conf, sizeof conf, "channel=%s", k_channels[rnd((uint32_t)(sizeof k_channels / sizeof *k_channels))]) > 0);
+        put(path, conf);
+        return;
+    }
+    if (kind == 4) {
+        static const char *marks[] = { "e52ed790\n", "01020304 aabbccdd\n", "ff\n", "e52ed790 01020304\n", "\n" };
+        put(path, marks[rnd((uint32_t)(sizeof marks / sizeof *marks))]);
+        return;
+    }
+    uint8_t blob[512];
+    size_t n = 40u + rnd(240);
+    for (size_t i = 0; i < n; i++) blob[i] = (uint8_t)rnd(256);
+    if (n > 4u) blob[n / 2u] = 0;
+    put_bytes(path, blob, n);
 }
 
 static void write_data_files(void) {
-    char path[320];
-    snprintf(path, sizeof path, "%s/" TG_FPVOS_POWER_FILE, g_data);
-    if (rnd(4) == 0)
-        unlink(path);
-    else
-        put(path, k_power_v[rnd((uint32_t)(sizeof k_power_v / sizeof *k_power_v))]);
-    snprintf(path, sizeof path, "%s/" TG_FPVOS_VIDEO_FILE, g_data);
-    put(path, k_video_v[rnd((uint32_t)(sizeof k_video_v / sizeof *k_video_v))]);
-    snprintf(path, sizeof path, "%s/" TG_FPVOS_CONF_FILE, g_data);
-    char conf[128];
-    snprintf(conf, sizeof conf, "channel=%s", k_channels[rnd((uint32_t)(sizeof k_channels / sizeof *k_channels))]);
-    put(path, conf);
-    static const char *marks[] = { "e52ed790\n", "01020304 aabbccdd\n", "ff\n", "e52ed790 01020304\n", "\n" };
-    snprintf(path, sizeof path, "%s/" TG_FPVOS_UNIT_FILE, g_data);
-    put(path, marks[rnd(5)]);
+    write_data_path(TG_FPVOS_POWER_FILE, (int)rnd(6));
+    write_data_path(TG_FPVOS_VIDEO_FILE, (int)rnd(6));
+    write_data_path(TG_FPVOS_CONF_FILE, (int)rnd(6));
+    write_data_path(TG_FPVOS_UNIT_FILE, (int)rnd(6));
+    write_data_path(TG_FPVOS_STRIPS_TRY_FILE, (int)rnd(6));
 }
 
-static void write_unit_blob(const uint8_t air[4]) {
-    char id[9], path[320], text[2048];
+static void write_unit_blob(const uint8_t air[4], int noisy) {
+    char id[9], path[320];
     fpvos_unit_name(air, id);
-    snprintf(path, sizeof path, "%s/%s-%s", g_data, TG_FPVOS_UNIT_FILE, id);
-    size_t n = 0;
-    text[0] = 0;
-    for (size_t i = 0; i < FPVOS_UNIT_KEYS && n + 80 < sizeof text; i++)
-        n += (size_t)snprintf(text + n, sizeof text - n, "%s=%s\n", k_fpvos_unit[i].key, k_fpvos_unit[i].usual);
-    if (rnd(2)) {
-        n += (size_t)snprintf(text + n, sizeof text - n, "%s=%s\n", TG_FPVOS_POWER_FILE, "201");
-        n += (size_t)snprintf(text + n, sizeof text - n, "%s=%s\n", TG_FPVOS_VIDEO_FILE, "1280x720@90");
+    assert(snprintf(path, sizeof path, "%s/%s-%s", g_data, TG_FPVOS_UNIT_FILE, id) > 0);
+    FILE *f = fopen(path, "wb");
+    assert(f);
+    for (size_t i = 0; i < FPVOS_UNIT_KEYS; i++) {
+        if (noisy && rnd(5) == 0) {
+            assert(fprintf(f, "%s=", k_fpvos_unit[i].key) > 0);
+            write_noise(f, 30u, 90u, 1, 1);
+        } else {
+            assert(fprintf(f, "%s=%s\n", k_fpvos_unit[i].key, k_fpvos_unit[i].usual) > 0);
+        }
     }
-    if (rnd(4) == 0)
-        n += (size_t)snprintf(text + n, sizeof text - n, "%s=%s\n", TG_FPVOS_ROTATE_KEY,
-                              "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx");
-    put(path, text);
+    assert(fprintf(f, "%s=%s\n", TG_FPVOS_POWER_FILE, noisy ? "201" : "101") > 0);
+    assert(fprintf(f, "%s=%s\n", TG_FPVOS_VIDEO_FILE, noisy ? "1280x720@90" : "1920x1080@60") > 0);
+    assert(fclose(f) == 0);
+}
+
+static void wait_writer_done(pid_t w, const uint8_t air[4]) {
+    int st = 0;
+    assert(w > 0);
+    assert(waitpid(w, &st, 0) == w);
+    assert(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    assert(fpvos_unit_done(air) == 0);
 }
 
 static void touch_settings(void) {
@@ -144,112 +238,138 @@ static void touch_settings(void) {
     (void)fpvos_setting_strips();
     (void)fpvos_setting_sync();
     fpvos_setting_air_set(want);
-    fpvos_strips_try((int)(rnd(5)));
-    (void)fpvos_strips_tried(2);
-    (void)fpvos_strips_tried(3);
+    fpvos_strips_try((int)rnd(6));
+    (void)fpvos_strips_tried((int)rnd(6));
+    (void)fpvos_strips_tried((int)rnd(6));
     (void)fpvos_ch_load(g_data);
     char move[320];
-    snprintf(move, sizeof move, "%s/move_test", g_data);
+    assert(snprintf(move, sizeof move, "%s/move_test", g_data) > 0);
     put(move, k_channels[rnd((uint32_t)(sizeof k_channels / sizeof *k_channels))]);
     (void)fpvos_ch_file(move);
 }
 
 static void touch_units(void) {
-    uint8_t air[4];
-    for (unsigned i = 0; i < 3u + rnd(4); i++) {
+    for (unsigned i = 0; i < 1u + rnd(3); i++) {
+        uint8_t air[4];
         for (size_t j = 0; j < 4; j++) air[j] = (uint8_t)rnd(256);
-        if (rnd(3) == 0) write_unit_blob(air);
+        if (rnd(2) == 0) write_unit_blob(air, 1);
         pid_t w = 0;
         const int u = fpvos_unit_use(air, &w);
-        if (u == 1 && w > 0) {
-            int st;
-            assert(waitpid(w, &st, 0) == w);
-            if (WIFEXITED(st) && WEXITSTATUS(st) == 0) (void)fpvos_unit_done(air);
-        } else if (u == 0 || u == 1)
-            (void)fpvos_unit_done(air);
+        if (u == 1 && w > 0) wait_writer_done(w, air);
+        else if (u == 0 || u == 1) assert(fpvos_unit_done(air) == 0);
     }
 }
 
-static void touch_argv(void) {
-    char a0[] = "fpvos_view", a1[] = "session", a2[] = "--pair", a3[] = "--oops", extra[64];
-    char *av_pair[] = { a0, a1, a2, NULL };
-    char *av_plain[] = { a0, a1, NULL };
-    char *av_extra[] = { a0, a1, a3, NULL };
-    (void)fpvos_session_fuzz_argv(3, av_pair);
-    (void)fpvos_session_fuzz_argv(2, av_plain);
-    (void)fpvos_session_fuzz_argv(3, av_extra);
-    snprintf(extra, sizeof extra, "--width=auto:%d", fpvos_setting_width());
-    ar8030_picture_mode mode = { 1280, 720, 60 };
-    fpvos_session_fuzz_plan_receiver(0, NULL);
-    fpvos_session_fuzz_plan_receiver(1, &mode);
+static int join_receiver(int argc, char **argv) {
+    assert(argc >= 8);
+    assert(!strcmp(argv[1], "join"));
+    assert(!strcmp(argv[2], "--session"));
+    int has_assets = 0, has_channel = 0, has_live_tx = 0, has_width = 0, has_video = 0, has_quad = 0, has_bind = 0;
+    for (int i = 3; i < argc; i++) {
+        has_assets |= !strncmp(argv[i], "--assets=", 9);
+        has_channel |= !strncmp(argv[i], "--channel=", 10);
+        has_live_tx |= !strcmp(argv[i], "--live-tx");
+        has_width |= !strncmp(argv[i], "--width=auto:", 13);
+        has_video |= !strncmp(argv[i], "--video=", 8);
+        has_quad |= !strcmp(argv[i], "--quad");
+        has_bind |= !strcmp(argv[i], "--bind");
+    }
+    assert(has_assets && has_channel && has_live_tx && has_width && has_video && has_quad);
+    const char *want_bind = getenv("SESSION_EXPECT_BIND");
+    assert(has_bind == (want_bind && want_bind[0] == '1'));
+    const char *code = getenv("SESSION_CHILD_CODE");
+    return code ? atoi(code) : FPVOS_END_STOPPED;
 }
 
-/* One pass per seed so every FUZZ_HIT counter is non-zero before the final assert. */
-static void seed_required_paths(void) {
-    char path[320];
-    ar8030_picture_mode mode;
-    assert(mkdir(g_data, 0777) == 0 || errno == EEXIST);
-    int32_t want[FPVOS_SETS];
-    static const uint8_t air_a[] = { 1, 2, 3, 4 }, air_b[] = { 5, 6, 7, 8 };
-    pid_t w = 0;
+static void run_cmd_session_case(int pair) {
+    make_run_root();
+    assert(setenv("SESSION_EXPECT_BIND", pair ? "1" : "0", 1) == 0);
+    assert(setenv("SESSION_CHILD_CODE", "0", 1) == 0);
+    g_stop = 0;
+    char a0[] = "fpvos_view", a1[] = "session", a2[] = "--pair", a3[] = "--oops";
+    char *av_pair[] = { a0, a1, a2, NULL };
+    char *av_plain[] = { a0, a1, a3, NULL };
+    assert(cmd_session(3, pair ? av_pair : av_plain) == 0);
+}
 
-    put(g_settings, "max_bandwidth=20 MHz\nair_power=25 mW\nwhite_balance=Temperature\nwb_kelvin=99999\n");
-    snprintf(path, sizeof path, "%s/" TG_FPVOS_POWER_FILE, g_data);
+static void seed_required_paths(void) {
+    static const uint8_t air_a[] = { 0x01, 0x02, 0x03, 0x04 };
+    static const uint8_t air_b[] = { 0x05, 0x06, 0x07, 0x08 };
+    static const uint8_t air_c[] = { 0x11, 0x22, 0x33, 0x44 };
+    char path[320];
+    pid_t w = 0;
+    ar8030_picture_mode mode;
+    int32_t want[FPVOS_SETS];
+
+    put(g_settings, "white_balance=Temperature\nwb_kelvin=4300\n");
+    fpvos_setting_air_set(want);
+    put(g_settings, "white_balance=Temperature\nwb_kelvin=99999\n");
+    fpvos_setting_air_set(want);
+    put(g_settings, "white_balance=Auto\nwb_kelvin=4300\n");
+    fpvos_setting_air_set(want);
+
+    assert(snprintf(path, sizeof path, "%s/" TG_FPVOS_POWER_FILE, g_data) > 0);
     put(path, "501\n");
     (void)fpvos_setting_power();
-    unlink(path);
+    put(path, "broken\n");
     put(g_settings, "air_power=Up to 100 mW\n");
     (void)fpvos_setting_power();
-    snprintf(path, sizeof path, "%s/" TG_FPVOS_VIDEO_FILE, g_data);
+
+    assert(snprintf(path, sizeof path, "%s/" TG_FPVOS_VIDEO_FILE, g_data) > 0);
     put(path, "1280x720@60\n");
     (void)fpvos_setting_video(&mode);
     put(path, "nope\n");
     (void)fpvos_setting_video(&mode);
-    put(g_settings, "white_balance=Auto\nwb_kelvin=4300\n");
-    fpvos_setting_air_set(want);
+
     fpvos_strips_try(2);
     (void)fpvos_strips_tried(2);
     fpvos_strips_try(0);
     (void)fpvos_strips_tried(4);
-    snprintf(path, sizeof path, "%s/" TG_FPVOS_UNIT_FILE, g_data);
+
+    assert(snprintf(path, sizeof path, "%s/" TG_FPVOS_UNIT_FILE, g_data) > 0);
+    (void)unlink(path);
+    assert(fpvos_unit_use(air_a, &w) == 0);        /* take */
+    assert(fpvos_unit_use(air_a, &w) == 0);        /* same */
+
+    write_unit_blob(air_b, 0);
+    assert(fpvos_unit_use(air_b, &w) == 1);        /* swap + has_file */
+    wait_writer_done(w, air_b);
+
+    char id[9], unit_file[320];
+    fpvos_unit_name(air_c, id);
+    assert(snprintf(unit_file, sizeof unit_file, "%s/%s-%s", g_data, TG_FPVOS_UNIT_FILE, id) > 0);
+    (void)unlink(unit_file);
+    assert(fpvos_unit_use(air_c, &w) == 1);        /* swap + no_file */
+    wait_writer_done(w, air_c);
+
     put(path, "01020304 aabbccdd\n");
-    (void)fpvos_unit_use(air_a, &w);
+    assert(fpvos_unit_use(air_b, &w) == 1);        /* load */
+    wait_writer_done(w, air_b);
+
+    put(g_settings, "max_bandwidth=20 MHz\nair_power=25 mW\nwhite_balance=Temperature\nwb_kelvin=4300\n");
     put(path, "01020304\n");
-    (void)fpvos_unit_use(air_a, &w);
-    (void)fpvos_unit_use(air_a, &w);
-    (void)fpvos_unit_use(air_b, &w);
-    if (w > 0) {
-        int st;
-        (void)waitpid(w, &st, 0);
-        (void)fpvos_unit_done(air_b);
-    }
-    touch_argv();
+    assert(snprintf(path, sizeof path, "%s/" TG_FPVOS_VIDEO_FILE, g_data) > 0);
+    put(path, "1920x1080@60\n");
+    assert(snprintf(path, sizeof path, "%s/" TG_FPVOS_CONF_FILE, g_data) > 0);
+    put(path, "channel=15\n");
+    run_cmd_session_case(1);
+    run_cmd_session_case(0);
 }
 
 static void one_round(unsigned mix) {
-    assert(mkdir(g_data, 0777) == 0 || errno == EEXIST);
     write_settings(mix);
     write_data_files();
     touch_settings();
-    touch_units();
-    touch_argv();
+    if ((mix & 7u) == 0u) touch_units();
 }
 
-/* Regression: mark with two addresses must not be read past the line (issue found by seed 0xc0ffee00). */
-static void regression_mark_line(void) {
-    char dir[] = "/tmp/session_fuzz_reg_XXXXXX";
-    assert(mkdtemp(dir));
-    char mark[320];
-    snprintf(mark, sizeof mark, "%s/" TG_FPVOS_UNIT_FILE, dir);
-    put(mark, "01020304 aabbccdd\n");
-    assert(setenv("TG_DATA_DIR", dir, 1) == 0);
-    static const uint8_t air[] = { 0xaa, 0xbb, 0xcc, 0xdd };
-    pid_t w = 0;
-    (void)fpvos_unit_use(air, &w);
-    char cmd[96];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir);
-    assert(system(cmd) == 0);
-    unsetenv("TG_DATA_DIR");
+/* Regression: a mark with two addresses must parse as known+changing with bounded parsing. */
+static void regression_mark_two_addresses(void) {
+    fpvos_unit_mark m;
+    fpvos_unit_mark_read(&m, "01020304 aabbccdd\n");
+    assert(m.known && m.changing);
+    assert(m.air[0] == 0x01 && m.air[1] == 0x02 && m.air[2] == 0x03 && m.air[3] == 0x04);
+    assert(m.next[0] == 0xaa && m.next[1] == 0xbb && m.next[2] == 0xcc && m.next[3] == 0xdd);
 }
 
 static void assert_hits(void) {
@@ -272,34 +392,39 @@ static void assert_hits(void) {
     assert(h->cmd_pair && h->cmd_plain && h->child_bind && h->child_mode);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     static const uint32_t k_seeds[] = { 1u, 0xc0ffee00u, 0xdeadbeefu };
-    assert(mkdtemp(g_data) && mkdtemp(g_run));
-    assert(mkstemp(g_settings) >= 0);
-    close(open(g_settings, O_RDONLY));
-    assert(mkstemp(g_tgd) >= 0);
+    if (argc > 1 && !strcmp(argv[1], "join")) return join_receiver(argc, argv);
+
+    assert(mkdtemp(g_data));
+    int fd = mkstemp(g_settings);
+    assert(fd >= 0);
+    close(fd);
+    fd = mkstemp(g_tgd);
+    assert(fd >= 0);
+    close(fd);
     put(g_tgd,
-        "#!/bin/sh\n[ \"$1 $2 $3\" = 'config set fpvos' ] || exit 0\nexit 0\n");
+        "#!/bin/sh\n"
+        "[ \"$1 $2 $3\" = 'config set fpvos' ] || exit 3\n"
+        "exit 0\n");
     assert(chmod(g_tgd, 0755) == 0);
     assert(setenv("TG_DATA_DIR", g_data, 1) == 0);
     assert(setenv("FPVOS_SETTINGS", g_settings, 1) == 0);
     assert(setenv("FPVOS_TGD", g_tgd, 1) == 0);
 
-    regression_mark_line();
-    assert(setenv("TG_DATA_DIR", g_data, 1) == 0);
+    regression_mark_two_addresses();
     fpvos_session_fuzz_reset();
     seed_required_paths();
-
     for (size_t s = 0; s < sizeof k_seeds / sizeof *k_seeds; s++) {
         g_rng = k_seeds[s];
-        seed_required_paths();
         for (unsigned r = 0; r < ROUNDS; r++) one_round(r + (unsigned)s);
     }
     assert_hits();
     puts("session_fuzz: ok");
 
-    char cmd[128];
-    snprintf(cmd, sizeof cmd, "rm -rf '%s' '%s' '%s'", g_data, g_settings, g_tgd);
-    assert(system(cmd) == 0);
+    for (size_t i = 0; i < g_run_roots_n; i++) rm_rf(g_run_roots[i]);
+    rm_rf(g_data);
+    rm_rf(g_settings);
+    rm_rf(g_tgd);
     return 0;
 }

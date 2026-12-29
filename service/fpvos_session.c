@@ -38,29 +38,16 @@ fpvos_session_fuzz_hit g_fpvos_session_fuzz_hit;
 
 void fpvos_session_fuzz_reset(void) { memset(&g_fpvos_session_fuzz_hit, 0, sizeof g_fpvos_session_fuzz_hit); }
 
-void fpvos_session_fuzz_plan_receiver(int pair, const ar8030_picture_mode *mode) {
-    if (pair) g_fpvos_session_fuzz_hit.child_bind++;
-    if (mode) g_fpvos_session_fuzz_hit.child_mode++;
-}
-
-int fpvos_session_fuzz_argv(int argc, char **argv) {
-    const int pair = argc > 2 && argv[2] && !strcmp(argv[2], "--pair");
-    if (pair) g_fpvos_session_fuzz_hit.cmd_pair++;
-    else g_fpvos_session_fuzz_hit.cmd_plain++;
-    return pair;
-}
-
 #define FUZZ_HIT(f) (g_fpvos_session_fuzz_hit.f++)
 #else
 #define FUZZ_HIT(f) ((void)0)
 #endif
 
 static int session_pair_arg(int argc, char **argv) {
-#ifdef FPVOS_SESSION_FUZZ
-    return fpvos_session_fuzz_argv(argc, argv);
-#else
-    return argc > 2 && !strcmp(argv[2], "--pair");
-#endif
+    const int pair = argc > 2 && !strcmp(argv[2], "--pair");
+    if (pair) FUZZ_HIT(cmd_pair);
+    else FUZZ_HIT(cmd_plain);
+    return pair;
 }
 
 static int64_t mono_ms(void) {
@@ -365,13 +352,6 @@ static int unit_put_away(const uint8_t air[4]) {
 static pid_t unit_write_page(const fpvos_unit *u) {
     static char pairs[FPVOS_UNIT_KEYS][64];
     for (size_t i = 0; i < FPVOS_UNIT_KEYS; i++) (void)fpvos_unit_pair(u, i, pairs[i], sizeof pairs[i]);
-#ifdef FPVOS_SESSION_FUZZ
-    /* Fuzz only needs fork/waitpid; execing tgd each round cannot finish under ASan in time. */
-    fflush(stdout);
-    const pid_t fuzz_pid = fork();
-    if (fuzz_pid == 0) _exit(0);
-    return fuzz_pid;
-#else
     extern char **environ;
     const char *tgd = getenv("FPVOS_TGD"); /* tests */
     if (!tgd || !*tgd) tgd = TG_PATH_CURRENT "/" TG_FILE_TGD;
@@ -388,7 +368,6 @@ static pid_t unit_write_page(const fpvos_unit *u) {
         _exit(127);
     }
     return pid;
-#endif
 }
 
 static int unit_mark(const fpvos_unit_mark *m) {
@@ -447,9 +426,8 @@ static int left(void) {
 
 /* mode: the video to have the air unit send, NULL: whatever comes */
 static pid_t child_start(const char *assets, int channel, int pair, const ar8030_picture_mode *mode) {
-#ifdef FPVOS_SESSION_FUZZ
-    fpvos_session_fuzz_plan_receiver(pair, mode);
-#endif
+    if (pair) FUZZ_HIT(child_bind);
+    if (mode) FUZZ_HIT(child_mode);
     char a[360], c[24], w[24], v[48];
     snprintf(a, sizeof a, "--assets=%s", assets);
     snprintf(c, sizeof c, "--channel=%d", channel);

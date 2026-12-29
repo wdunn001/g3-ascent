@@ -161,8 +161,6 @@ typedef struct {
 extern fpvos_session_fuzz_hit g_fpvos_session_fuzz_hit;
 
 void fpvos_session_fuzz_reset(void);
-int fpvos_session_fuzz_argv(int argc, char **argv);
-void fpvos_session_fuzz_plan_receiver(int pair, const ar8030_picture_mode *mode);
 #endif
 
 #endif /* FPVOS_SESSION_H */
