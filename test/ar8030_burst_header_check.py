@@ -17,13 +17,13 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def _compile_probe(root: Path, body: str) -> Path:
+def _compile_probe(root: Path, body: str, tag: str) -> Path:
     src = (
         "#include <stdio.h>\n#include <stdlib.h>\n#include <stdint.h>\n"
         '#include "fpvos_burst.h"\n#include "fpvos_bins_sched.h"\n'
         + body
     )
-    out = Path(tempfile.gettempdir()) / "ar8030_burst_header_probe"
+    out = Path(tempfile.gettempdir()) / f"ar8030_burst_header_probe_{tag}"
     with tempfile.NamedTemporaryFile("w", suffix=".c", delete=False) as f:
         f.write(src)
         c_path = Path(f.name)
@@ -92,6 +92,7 @@ def main() -> int:
         "  printf(\"%u\\n\", fpvos_burst_pairs((uint32_t)atoi(argv[1]), (uint32_t)atoi(argv[2])));\n"
         "  return 0;\n"
         "}\n",
+        "pairs",
     )
     sure_probe = _compile_probe(
         root,
@@ -100,6 +101,7 @@ def main() -> int:
         "  printf(\"%d\\n\", FPVOS_SYM0_SURE(atoi(argv[1]), atoi(argv[2])) ? 1 : 0);\n"
         "  return 0;\n"
         "}\n",
+        "sym0_sure",
     )
 
     for rate, m, want in ((1, 1, 4), (2, 4, 16), (7, 2, 12), (6, 4, 2), (0, 4, 0), (8, 1, 0)):
