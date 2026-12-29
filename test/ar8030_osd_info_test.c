@@ -121,7 +121,8 @@ static void test_info_oversize_and_reset(void) {
     assert(p.air.models == 0u && p.info_len == 0u);
     static const char body_ok[] = "model=ok\n";
     const size_t all = test_info_frame_build(frame, sizeof frame, body_ok, sizeof body_ok - 1u);
-    assert(ar8030_osd_push(&p, frame, 50u) == 0);
+    assert(all > 1u);
+    assert(ar8030_osd_push(&p, frame, all - 1u) == 0);
     assert(p.air.models == 0u && p.info_len > 0u);
     /* New FE A5 header at start of next chunk abandons partial buffer. */
     uint8_t restart[64];

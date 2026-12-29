@@ -174,27 +174,68 @@ static void info_read(ar8030_osd_parser *p, size_t body) {
     a->infos++;
 }
 
+static int info_hdr_valid(const uint8_t *h) {
+    return h[0] == 0xfeu && h[1] == 0xa5u && h[6] == 0x50u && h[2] == (uint8_t)(h[3] + h[4] + h[5]);
+}
+
+/* A trailing run that might be the start of a type-0x50 header (not arbitrary junk). */
+static int info_hdr_prefix(const uint8_t *h, size_t n) {
+    if (n == 0u) return 0;
+    if (h[0] != 0xfeu) return 0;
+    if (n >= 2u && h[1] != 0xa5u) return 0;
+    return n < 7u || info_hdr_valid(h);
+}
+
 /* It is longer than a packet may be: gathered on the side, so that a lost piece costs nothing else. The next one comes 2 s later */
 static void info_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
     if (n >= 6u && d[0] == 0xfeu && d[1] == 0xa5u && d[2] == (uint8_t)(d[3] + d[4] + d[5])) p->info_len = 0u; /* another message: the rest got lost */
-    for (size_t i = 0u; i < n;) {
-        if (!p->info_len) {
-            while (i + 7u <= n && !(d[i] == 0xfeu && d[i + 1u] == 0xa5u && d[i + 6u] == 0x50u && d[i + 2u] == (uint8_t)(d[i + 3u] + d[i + 4u] + d[i + 5u]))) i++;
-            if (i + 7u > n) return;
+    size_t i = 0u;
+    for (;;) {
+        if (p->info_len < 7u) {
+            while (p->info_len < 7u) {
+                if (p->info_len > 0u) {
+                    const size_t need = 7u - p->info_len, take = need < n - i ? need : n - i;
+                    if (take == 0u) return;
+                    memcpy(p->info + p->info_len, d + i, take);
+                    p->info_len += take;
+                    i += take;
+                    continue;
+                }
+                while (i + 7u <= n && !info_hdr_valid(d + i)) i++;
+                if (i + 7u > n) {
+                    if (i < n && info_hdr_prefix(d + i, n - i)) {
+                        memcpy(p->info, d + i, n - i);
+                        p->info_len = n - i;
+                    }
+                    return;
+                }
+                memcpy(p->info, d + i, 7u);
+                p->info_len = 7u;
+                i += 7u;
+            }
+            if (!info_hdr_valid(p->info)) {
+                memmove(p->info, p->info + 1u, 6u);
+                p->info_len = 6u;
+                continue;
+            }
         }
-        const uint8_t *h = p->info_len ? p->info : d + i;
-        const size_t body = (size_t)((uint32_t)h[4] | (uint32_t)h[5] << 8) >> 4, all = body + 11u;
-        if (all > sizeof p->info) {     /* (only at its beginning) */
-            i += 7u;
+        const size_t body = (size_t)((uint32_t)p->info[4] | (uint32_t)p->info[5] << 8) >> 4, all = body + 11u;
+        if (all > sizeof p->info) {
+            p->info_len = 0u;
+            if (i < 7u) i = 7u; /* skip header we already pulled from the stream */
             continue;
         }
-        const size_t left = all - p->info_len, take = left < n - i ? left : n - i;
-        memcpy(p->info + p->info_len, d + i, take);
-        p->info_len += take;
-        i += take;
-        if (p->info_len < all) return;
+        if (p->info_len < all) {
+            if (i >= n) return;
+            const size_t take = all - p->info_len < n - i ? all - p->info_len : n - i;
+            memcpy(p->info + p->info_len, d + i, take);
+            p->info_len += take;
+            i += take;
+            if (p->info_len < all) return;
+        }
         p->info_len = 0u;
         info_read(p, body);
+        if (i >= n) return;
     }
 }
 
