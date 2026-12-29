@@ -228,14 +228,12 @@ FPVOS_LOOP_FN uint32_t fpvos_loop_order(fpvos_reply_loop *l, uint32_t head) {
             l->have[set] |= 1u << rate;
         }
     } else if (kind == FPVOS_SAY_TIMES || kind == FPVOS_SAY_COMMAND) {
-        if (count) {
-            if (l->head - l->tail >= FPVOS_LOOP_QUEUE) return 0u;
-            const uint32_t k = l->head % FPVOS_LOOP_QUEUE;
-            fpvos_loop_copy(l->queue[k], l->in);
-            l->left[k] = count;
-            l->set[k] = kind == FPVOS_SAY_COMMAND ? 8u : 0u;
-            l->head++;
-        }
+        if (l->head - l->tail >= FPVOS_LOOP_QUEUE) return 0u;
+        const uint32_t k = l->head % FPVOS_LOOP_QUEUE;
+        fpvos_loop_copy(l->queue[k], l->in);
+        l->left[k] = count;
+        l->set[k] = kind == FPVOS_SAY_COMMAND ? 8u : 0u;
+        if (count) l->head++;
     } else if (kind == FPVOS_SAY_WIDTH) {
         if (count - 2u < 5u) {
             fpvos_loop_copy(l->asks[count - 2u], l->in);
@@ -437,7 +435,9 @@ static inline const uint32_t *fpvos_loop_turn(fpvos_reply_loop *l, uint32_t n, u
 
 /* The parts of a request for the power that the next reply can take, bit i: part i; 0: none. Only where nothing is said of the rate (`rate`) */
 static inline uint32_t fpvos_loop_pwr_parts(fpvos_reply_loop *l, const uint32_t *rate, uint32_t command) {
-    const uint32_t parts = 1u | l->pwr_level << 1;
+    /* The header's check is not quite a CRC (open8030_crc8_step(): nothing for 248 and more), so for 13 and 29 dBm the parts do not add up to a
+     * request, and the air unit would drop it. 1 dB less instead; 12 is 13 again, as it goes no lower */
+    const uint32_t level = (l->pwr_level & 15u) == 13u ? l->pwr_level - 1u : l->pwr_level, parts = 1u | level << 1;
     if (!l->pwr_left || rate || l->have_pwr[command] != (1u << FPVOS_SAY_PWR_PARTS) - 1u) return 0u;
     l->pwr_left--;
     return parts;

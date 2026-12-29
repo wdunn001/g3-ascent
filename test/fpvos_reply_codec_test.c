@@ -26,14 +26,15 @@ static void lfsr11_ref(uint8_t x[SIGN_LEN], const int *taps, int n) {
         for (int k = 0; k < n; k++) x[i] ^= x[i - taps[k]];
 }
 
+/* architecture.md: X1[(1627 - id + c) % 2047] ^ X2[(1627 + c) % 2047]; use 64-bit so `at` does not wrap early. */
 static void gold_ref(uint8_t identity, uint32_t at, uint8_t *bits, size_t n) {
     static const int k_own[] = { 3, 6, 9, 11 }, k_common[] = { 9, 11 };
     uint8_t own[SIGN_LEN], common[SIGN_LEN];
     lfsr11_ref(own, k_own, 4);
     lfsr11_ref(common, k_common, 2);
     for (size_t i = 0; i < n; i++) {
-        const uint32_t p = GOLD_AT + at + (uint32_t)i;
-        bits[i] = own[(p - identity) % SIGN_LEN] ^ common[p % SIGN_LEN];
+        const uint64_t p = (uint64_t)GOLD_AT + (uint64_t)at + (uint64_t)i;
+        bits[i] = own[(unsigned)((p - identity) % SIGN_LEN)] ^ common[(unsigned)(p % SIGN_LEN)];
     }
 }
 
@@ -69,6 +70,7 @@ static void test_identity(void) {
         assert(fpvos_reply_identity(a) == 0u);
     }
     assert(fpvos_reply_identity((const uint8_t[]){ 0x11, 0x22, 0x33, 0x0f }) == 0x0fu);
+    assert(fpvos_reply_identity((const uint8_t[]){ 0x01, 0x02, 0x04, 0x08 }) == (uint8_t)(0x01u ^ 0x02u ^ 0x04u ^ 0x08u));
 }
 
 static void test_gold(void) {
@@ -82,10 +84,13 @@ static void test_gold(void) {
             }
         }
     }
-    /* wrap: large `at` + n still matches reference modulus SIGN_LEN */
+    /* Large `at`: uint32 wrap used to disagree with the documented modulus; 64-bit index is canonical. */
     fpvos_reply_gold(200u, 0xffffff00u, a, 64u);
     gold_ref(200u, 0xffffff00u, b, 64u);
     assert(!memcmp(a, b, 64u));
+    fpvos_reply_gold(3u, 0xfffff000u, a, 128u);
+    gold_ref(3u, 0xfffff000u, b, 128u);
+    assert(!memcmp(a, b, 128u));
 }
 
 static uint8_t expect_phy_check(const uint8_t body[7]) {
@@ -156,32 +161,65 @@ static void test_bits_errors_and_bounds(void) {
                 assert(!unsigned_tone_bit(b0, sign, s, t));
 }
 
+static uint32_t pack_symbol_bit(const uint8_t bits[FPVOS_REPLY_TONES], int k) {
+    const int half = (int)FPVOS_REPLY_TONES / 2;
+    return (uint32_t)(bits[k < half ? half - 1 - k : 3 * half - 1 - k] & 1u);
+}
+
 static void test_wave_and_dsp(void) {
     static ar8030_ci16 w[FPVOS_REPLY_OUT_SAMPLES];
     uint8_t bits[FPVOS_REPLY_SYMBOLS * FPVOS_REPLY_TONES];
     uint8_t ctl[7], packet[16];
+    const double carrier = -493312.5;
     memset(packet, 0xa5, sizeof packet);
     fpvos_reply_ctl_none(ctl);
     assert(fpvos_reply_bits(3u, ctl, packet, sizeof packet, bits) == 0);
 
-    assert(fpvos_reply_wave(1u, NULL, -493312.5, 1.0f, w, FPVOS_REPLY_OUT_SAMPLES) == 0u);
-    assert(fpvos_reply_wave(1u, bits, -493312.5, 1.0f, NULL, FPVOS_REPLY_OUT_SAMPLES) == 0u);
-    assert(fpvos_reply_wave(1u, bits, -493312.5, 1.0f, w, FPVOS_REPLY_OUT_SAMPLES - 1u) == 0u);
-    assert(fpvos_reply_wave(1u, bits, -493312.5, 1.0f, w, FPVOS_REPLY_OUT_SAMPLES) == FPVOS_REPLY_OUT_SAMPLES);
+    assert(fpvos_reply_wave(1u, NULL, carrier, 1.0f, w, FPVOS_REPLY_OUT_SAMPLES) == 0u);
+    assert(fpvos_reply_wave(1u, bits, carrier, 1.0f, NULL, FPVOS_REPLY_OUT_SAMPLES) == 0u);
+    assert(fpvos_reply_wave(1u, bits, carrier, 1.0f, w, FPVOS_REPLY_OUT_SAMPLES - 1u) == 0u);
+    assert(fpvos_reply_wave(1u, bits, carrier, 500.0f, w, FPVOS_REPLY_OUT_SAMPLES) == FPVOS_REPLY_OUT_SAMPLES);
 
     static ar8030_ci16 w2[FPVOS_REPLY_OUT_SAMPLES];
-    assert(fpvos_reply_wave(1u, bits, -493312.5, 1.0f, w2, FPVOS_REPLY_OUT_SAMPLES) == FPVOS_REPLY_OUT_SAMPLES);
+    assert(fpvos_reply_wave(1u, bits, carrier, 500.0f, w2, FPVOS_REPLY_OUT_SAMPLES) == FPVOS_REPLY_OUT_SAMPLES);
     assert(!memcmp(w, w2, sizeof w));
 
+    double e = 0.0;
+    for (int i = 100; i < 9100; i++) e += (double)w[i].i * w[i].i + (double)w[i].q * w[i].q;
+    assert(fabs(sqrt(e / 9000.0) - 500.0) < 15.0);
     for (int i = 0; i < 28; i++) assert(w[i].i == 0 && w[i].q == 0);
+    for (int i = 28 + 9152; i < (int)FPVOS_REPLY_OUT_SAMPLES; i++) assert(w[i].i == 0 && w[i].q == 0);
+
+    for (size_t i = 0u; i < FPVOS_REPLY_OUT_SAMPLES; i++)
+        assert(w[i].i <= 2047 && w[i].i >= -2047 && w[i].q <= 2047 && w[i].q >= -2047);
+
+    uint8_t bits_id[FPVOS_REPLY_SYMBOLS * FPVOS_REPLY_TONES];
+    assert(fpvos_reply_bits(3u, ctl, packet, sizeof packet, bits_id) == 0);
+    assert(fpvos_reply_wave(9u, bits_id, carrier, 500.0f, w2, FPVOS_REPLY_OUT_SAMPLES) == FPVOS_REPLY_OUT_SAMPLES);
+    assert(memcmp(w, w2, sizeof w) != 0);
 
     static uint32_t turns[FPVOS_SLOT_SYM_SAMPLES], msg[FPVOS_SLOT_MSG_WORDS * FPVOS_SLOT_SYMBOLS];
-    fpvos_reply_turns(-493312.5, turns);
-    fpvos_reply_message(bits, -493312.5, 500.0f, msg);
+    fpvos_reply_turns(carrier, turns);
+    fpvos_reply_message(bits, carrier, 500.0f, msg);
     assert((turns[0] & 0xffffu) == 0x7fffu && (turns[0] >> 16) == 0u);
-    assert(msg[0] != 0u || msg[FPVOS_SLOT_MSG_WORDS] != 0u);
+    for (int s = 0; s < (int)FPVOS_REPLY_SYMBOLS; s++) {
+        const uint8_t *sym = bits + s * (int)FPVOS_REPLY_TONES;
+        const uint32_t *m = msg + (size_t)s * FPVOS_SLOT_MSG_WORDS;
+        for (int k = 0; k < (int)FPVOS_REPLY_TONES; k++) {
+            const uint32_t bit = pack_symbol_bit(sym, k);
+            const uint32_t got = (m[2 + (unsigned)k / 27] >> (31 - k % 27)) & 1u;
+            assert(got == bit);
+        }
+    }
     _Static_assert(FPVOS_SLOT_SAMPLES == FPVOS_REPLY_OUT_SAMPLES, "layout");
     _Static_assert(FPVOS_SLOT_SYMBOLS == FPVOS_REPLY_SYMBOLS, "layout");
+
+    const int sym = 2, tone = 40;
+    assert(!is_pilot(sym, tone));
+    const size_t bit_at = (size_t)sym * FPVOS_REPLY_TONES + (size_t)tone;
+    bits[bit_at] ^= 1u;
+    assert(fpvos_reply_wave(1u, bits, carrier, 500.0f, w2, FPVOS_REPLY_OUT_SAMPLES) == FPVOS_REPLY_OUT_SAMPLES);
+    assert(memcmp(w, w2, sizeof w) != 0);
 }
 
 int main(void) {
