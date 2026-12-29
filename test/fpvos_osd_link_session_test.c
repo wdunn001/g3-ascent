@@ -138,15 +138,22 @@ static void test_send_buffer_pressure_keeps_session(void) {
     osd_fixture_root(&f);
     osd_fixture_listen(&f);
     assert(fpvos_osd_link_open(&f.link, f.root) == 0);
+    int tiny = 1024;
+    assert(setsockopt(f.in, SOL_SOCKET, SO_RCVBUF, &tiny, sizeof tiny) == 0);
     ar8030_osd_screen s;
     osd_make_screen(&s, 0);
     fpvos_osd_link_screen(&f.link, &s);
     osd_drain(&f);
 
-    for (int i = 0; i < 12; i++) {
-        s.cell[i % AR8030_OSD_ROWS][i % AR8030_OSD_COLS] ^= (uint8_t)(i + 1);
-        fpvos_osd_link_screen(&f.link, &s);
+    int refused = 0;
+    for (int i = 0; i < 20000; i++) {
+        if (!fpvos_osd_link_say(&f.link, i, i + 1)) {
+            refused = 1;
+            break;
+        }
     }
+    assert(refused == 1);
+
     assert(fpvos_osd_link_tick(&f.link, 7, 8) == 1);
     osd_drain(&f);
     s.cell[0][1] ^= 0xA7u;

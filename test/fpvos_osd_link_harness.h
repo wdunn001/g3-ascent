@@ -1,9 +1,8 @@
 /*
  * fpvos_osd_link_harness.h — helpers for host tests of the UI socket (fpvos_osd_link.h).
  *
- * Datagram checks on the wire follow fpvos_osd_link.h (what fpvos_view sends). The
- * preload thread (osd_feed.c) turns accepted screens into UI events; those tests
- * stay in the sender and listener fixtures here.
+ * Datagram checks on the wire follow fpvos_osd_link.h (what fpvos_view sends).
+ * Preload-side UI-event behavior is covered in preload tests, not in this harness.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */

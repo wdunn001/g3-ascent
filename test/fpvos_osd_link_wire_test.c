@@ -1,5 +1,5 @@
 /*
- * fpvos_osd_link_wire_test.c — on-wire layout and datagram-shape rules (osd_feed.c:54-55).
+ * fpvos_osd_link_wire_test.c — on-wire layout and datagram sizes from fpvos_osd_link.h.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -143,48 +143,6 @@ static void test_screen_dedup_and_resend(void) {
     osd_fixture_cleanup(&f);
 }
 
-/* Preload ignores datagrams shorter than FPVOS_OSD_HEADER or with a bad magic. */
-static void test_malformed_datagram_rules(void) {
-    osd_link_fixture f;
-    osd_fixture_root(&f);
-    osd_fixture_listen(&f);
-
-    int junk = socket(AF_UNIX, SOCK_DGRAM, 0);
-    assert(junk >= 0);
-    struct sockaddr_un a = { .sun_family = AF_UNIX };
-    memcpy(a.sun_path, f.path, strlen(f.path) + 1u);
-
-    uint8_t short_pkt[3] = { 0x11, 0x22, 0x33 };
-    assert(sendto(junk, short_pkt, sizeof short_pkt, 0, (struct sockaddr *)&a, sizeof a) > 0);
-
-    uint8_t bad_magic[FPVOS_OSD_HEADER];
-    memset(bad_magic, 0, sizeof bad_magic);
-    memcpy(bad_magic, "BAD!", 4);
-    bad_magic[4] = (uint8_t)FPVOS_OSD_SCREEN;
-    assert(sendto(junk, bad_magic, sizeof bad_magic, 0, (struct sockaddr *)&a, sizeof a) > 0);
-    close(junk);
-
-    assert(fpvos_osd_link_open(&f.link, f.root) == 0);
-    ar8030_osd_screen s;
-    osd_make_screen(&s, 20);
-    fpvos_osd_link_screen(&f.link, &s);
-
-    uint8_t raw[sizeof(fpvos_osd_msg)];
-    ssize_t n = recv(f.in, raw, sizeof raw, MSG_DONTWAIT);
-    assert(n == 3);
-
-    n = recv(f.in, raw, sizeof raw, MSG_DONTWAIT);
-    assert(n == (ssize_t)FPVOS_OSD_HEADER);
-    assert(((const fpvos_osd_msg *)raw)->magic != FPVOS_OSD_MAGIC);
-
-    fpvos_osd_msg got;
-    n = osd_fixture_recv(&f, &got);
-    osd_assert_screen_datagram(n, &got);
-
-    fpvos_osd_link_close(&f.link);
-    osd_fixture_cleanup(&f);
-}
-
 static void test_wire_sizes_on_socket(void) {
     osd_link_fixture f;
     osd_fixture_root(&f);
@@ -219,7 +177,6 @@ int main(void) {
     test_short_message_fields();
     test_alive_after_screen();
     test_screen_dedup_and_resend();
-    test_malformed_datagram_rules();
     test_wire_sizes_on_socket();
     printf("fpvos_osd_link_wire_test: ok\n");
     return 0;
