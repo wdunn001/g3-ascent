@@ -412,7 +412,7 @@ static void ensure_power(const char *pin) {
     int fd = open(pin, O_RDWR | O_CLOEXEC);
     if (fd < 0) return;
     char v = '1';
-    if (pread(fd, &v, 1, 0) == 1 && v == '0') (void)pwrite(fd, "1", 1, 0);
+    if (pread(fd, &v, 1, 0) == 1 && v == '0') { ssize_t w = pwrite(fd, "1", 1, 0); (void)w; }
     close(fd);
 }
 

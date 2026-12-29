@@ -156,7 +156,7 @@ void fpvos_session_status(const char *tone, const char *value, const char *detai
 void fpvos_session_log_cap(void) {
     struct stat st;
     if (g_status_on && fstat(STDOUT_FILENO, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > TG_FPVOS_LOG_MAX_BYTES)
-        (void)ftruncate(STDOUT_FILENO, 0);
+        { int r = ftruncate(STDOUT_FILENO, 0); (void)r; }
 }
 
 static void log_open(void) {
