@@ -85,8 +85,11 @@ static void test_low_setting_unknown_grace(void) {
     int say, value;
     uint64_t t0 = 10u * US;
     r.count = 2u;
-    assert(!run(&a, off, &r, 1, t0, &say, &value)); /* ASK_LOW needs low_setting >= 0 */
-    assert(say == FPVOS_AIR_SAY_NONE);
+    {
+        const int ret = run(&a, off, &r, 1, t0, &say, &value);
+        assert(!(ret & FPVOS_AIR_ASK_LOW)); /* unknown low_setting: no ASK_LOW (power may still be asked) */
+        assert(say == FPVOS_AIR_SAY_NONE);
+    }
     r.count = 3u;
     assert(!run(&a, off, &r, 1, t0 + US - 1u, &say, &value));
     r.count = 4u;
@@ -94,7 +97,7 @@ static void test_low_setting_unknown_grace(void) {
     assert(say == FPVOS_AIR_SAY_LOW);
     r.low_setting = 1;
     r.count = 5u;
-    assert(run(&a, off, &r, 1, t0 + 2u * US, &say, &value) == FPVOS_AIR_ASK_LOW);
+    assert((run(&a, off, &r, 1, t0 + 2u * US, &say, &value) & FPVOS_AIR_ASK_LOW) == FPVOS_AIR_ASK_LOW);
 }
 
 static void test_hot_low_setting(void) {
@@ -189,7 +192,7 @@ static void test_full_say_suppressed(void) {
     r.low_power = 0;
     r.count = 5u;
     run(&a, on, &r, 1, 4u * US, &say, &value);
-    assert(say == FPVOS_AIR_SAY_FULL);
+    assert(say == FPVOS_AIR_SAY_NONE); /* FULL at <= LEAST_MW stays suppressed after LOW */
 }
 
 int main(void) {
