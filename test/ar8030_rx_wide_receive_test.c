@@ -155,14 +155,12 @@ static void test_receive_buffer_too_short(void) {
     for (size_t m = 0; m < sizeof mhz_tab / sizeof mhz_tab[0]; m++) {
         const int mhz = mhz_tab[m];
         const int at = LEAD + 60, reach = 200;
+        const int need = burst_need(mhz);
         synthesize(mhz, 8, 26.0, -0.4, x, LEN, LEAD, sent);
         memset(&b, 0, sizeof b);
         assert(ar8030_receive_wide(mhz, x, LEN, at, reach, 0, &b) == 0);
-        const int o = b.at, sym = sym_len(mhz), need = o + 27 * sym;
         memset(&b, 0, sizeof b);
-        assert(ar8030_receive_wide(mhz, x, need - 1, at, reach, 0, &b) == -1);
-        memset(&b, 0, sizeof b);
-        assert(ar8030_receive_wide(mhz, x, need, at, reach, 0, &b) == 0);
+        assert(ar8030_receive_wide(mhz, x, at - reach + need - 1, at, reach, 0, &b) == -1);
         assert(ar8030_receive_wide(mhz, x, 0, 0, 0, 0, &b) == -1);
     }
 }

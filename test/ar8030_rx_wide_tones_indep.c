@@ -28,10 +28,30 @@ static void pilot_lfsr_a(uint8_t a[PERIOD]) {
     for (int i = 11; i < PERIOD; i++) a[i] = (uint8_t)(a[i - 2] ^ a[i - 3] ^ a[i - 10] ^ a[i - 11]);
 }
 
-static int lfsr_idx_after(const uint8_t *a, int8_t sign, int after) {
-    for (int i = after + 1; i <= after + 160; i++) {
-        const int idx = i % PERIOD;
-        if ((a[idx] ? 1 : -1) == sign) return idx;
+static int mod9(int x) {
+    const int r = x % 9;
+    return r < 0 ? r + 9 : r;
+}
+
+static int pilot_phi(int s) {
+    const int j = s + 2;
+    const int p = j / 2;
+    const int even = j % 2 == 0;
+    return even ? 1903 + 1364 * p / 3 : 1903 + 1364 * (p - 1) / 3 - (p % 3 == 1);
+}
+
+static int pilot_want9(int s) {
+    const int p = (s + 2) / 2;
+    return (8 + 3 * p) % 9;
+}
+
+/* Candidate index m from docs/architecture.md pilot rule: tones with t%9==want9, skipping DC. */
+static int pilot_m_at(int lo, int hi, int want9, int tone) {
+    int m = 0;
+    for (int t = lo; t <= hi; t++) {
+        if (t == 0 || mod9(t) != want9) continue;
+        if (t == tone) return m;
+        m++;
     }
     return -1;
 }
@@ -115,7 +135,7 @@ static void test_embeds_5m_pilot_grid(int mhz) {
     }
 }
 
-/* architecture.md: 10 MHz pilot LFSR starts 96 places in, not 144 — index delta 48 vs ar8030_gen_pilots_5m(). */
+/* architecture.md: 10 MHz pilot LFSR starts 96 places in, not 144; the widened range adds 24 candidate tones before -216. */
 static void test_pilot_lfsr_start_10m(void) {
     uint8_t a[PERIOD];
     static uint16_t gp[SYM * P5], wp[SYM * P];
@@ -125,21 +145,27 @@ static void test_pilot_lfsr_start_10m(void) {
     ar8030_gen_pilots_5m(gp, gs, NULL);
     ar8030_tones_wide(10, wp, ws, NULL, NULL, NULL);
     for (int s = 0; s < SYM; s++) {
-        int after5 = -1, after10 = -1;
+        const int phi = pilot_phi(s);
+        const int want9 = pilot_want9(s);
         for (int k = 0; k < P5; k++) {
             const int t5 = ar8030_tone_5m((int)gp[s * P5 + k]);
-            const int i5 = lfsr_idx_after(a, gs[s * P5 + k], after5);
-            int i10 = -1;
-            assert(i5 >= 0);
+            const int m5 = pilot_m_at(-216, 216, want9, t5);
+            const int i5 = (phi + 144 + m5) % PERIOD;
+            int matched = 0;
+            assert(m5 >= 0);
+            assert(gs[s * P5 + k] == (a[i5] ? 1 : -1));
             for (int j = 0; j < w->pilots; j++) {
-                if ((int)wp[s * w->pilots + j] - w->mid != t5) continue;
-                i10 = lfsr_idx_after(a, ws[s * w->pilots + j], after10);
-                break;
+                const int t10 = (int)wp[s * w->pilots + j] - w->mid;
+                if (t10 != t5) continue;
+                const int m10 = pilot_m_at(1 - w->mid, w->mid - 1, want9, t10);
+                const int i10 = (phi + 96 + m10) % PERIOD;
+                assert(m10 >= 0);
+                assert(m10 - m5 == 24);
+                assert(ws[s * w->pilots + j] == (a[i10] ? 1 : -1));
+                assert((i5 - i10 + PERIOD) % PERIOD == 24);
+                matched++;
             }
-            assert(i10 >= 0);
-            assert((i5 - i10 + PERIOD) % PERIOD == 48);
-            after5 = i5;
-            after10 = i10;
+            assert(matched == 1);
         }
     }
 }
