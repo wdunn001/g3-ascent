@@ -38,7 +38,8 @@ static void test_order_sequence_and_checksum(void) {
     fpvos_loop_reset(&l);
     uint32_t no = 0u;
 
-    assert(take_order(&l, FPVOS_SAY_HEAD(0u, 0u, 1u)) == 0u && l.last == 0u);
+    assert(take_order(&l, FPVOS_SAY_HEAD(0u, 0u, 0u)) == 0u && l.last == 0u);
+    assert(take_order(&l, FPVOS_SAY_HEAD(0u, 0u, 2u)) == 0u && l.last == 0u);
     feed_bits(&l, 0u);
     assert(take_order(&l, FPVOS_SAY_HEAD(0u, 0u, 1u)) == 1u && l.last == 1u);
 
@@ -141,11 +142,10 @@ static void test_rate_turn_timing(void) {
 
     fpvos_rate_go(&l.rate, rate, 0u);
     l.ask_left = FPVOS_RATE_RUN;
-    l.packet = 0u;
-    assert(fpvos_loop_turn(&l, 0u, 0u) != 0);
-    assert(l.ask_left == FPVOS_RATE_RUN - 1u);
-    assert(!fpvos_loop_turn(&l, 1u, 0u));
-    l.ask_left = 0u;
+    for (uint32_t n = 0u; n < FPVOS_RATE_RUN; n++) {
+        assert(fpvos_loop_turn(&l, n, 0u) != 0);
+        assert(l.ask_left == FPVOS_RATE_RUN - 1u - n);
+    }
     assert(!fpvos_loop_turn(&l, 0u, 0u));
     assert(fpvos_loop_turn(&l, 1u, 0u) != 0);
 
@@ -171,12 +171,16 @@ static void test_width_key_and_fall_times(void) {
     assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_WIDTH, FPVOS_SAY_KEY, ++no)) == 1u);
     assert(l.key_left == FPVOS_KEY_TIMES && !l.key_owed);
 
-    l.watched = 4u;
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_POLICY, FPVOS_POLICY(1, 1, FPVOS_RATES - 1, 1), ++no)) == 1u);
+    const int target = fpvos_rate_index(8);
+    fpvos_rate_go(&l.rate, target, 0u);
+    const uint32_t dsp_rate = (uint32_t)k_fpvos_rate[target].stat + 1u;
+    l.watched = dsp_rate;
     l.level = 8u * FPVOS_FALL_LIMIT * (FPVOS_FALL_ONE / 4u);
     l.level_n = 8u;
-    const uint32_t rate = 4u;
-    fpvos_loop_half(&l, rate, 4u, 0u, 500u);
-    assert(l.ask_left == FPVOS_FALL_TIMES && l.falls == 1u);
+    const uint32_t falls0 = l.falls;
+    fpvos_loop_half(&l, dsp_rate, 4u, 0u, 1u);
+    assert(l.falls == falls0 + 1u && l.ask_left == FPVOS_FALL_TIMES);
 }
 
 static void test_heard_malformed(void) {
@@ -192,9 +196,13 @@ static void test_heard_malformed(void) {
     w[0] = 4u;
     w[1] = 0u;
     w[2] = 4u;
+    for (uint32_t p = 0u; p < 4u; p++) {
+        w[FPVOS_WORDS_FAILS + p] = 0u;
+        w[FPVOS_WORDS_TOOK + p] = 24u;
+    }
     const uint64_t p0 = l.passes;
     fpvos_loop_heard(&l, w, 5u, 11u);
-    assert(l.blocks[3] == 1u && l.passes > p0);
+    assert(l.blocks[3] == 1u && l.passes == p0 + 96u);
 
     uint32_t head[FPVOS_BURST_HEAD_WORDS] = { 0 };
     head[FPVOS_BURST_H_RATE] = 99u;
