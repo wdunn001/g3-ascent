@@ -38,7 +38,8 @@ enum {
     FPVOS_END_SCREEN,       /* no picture possible, so nothing to transmit for */
     FPVOS_END_SETTING,      /* a setting has changed that it cannot change to */
     FPVOS_END_NO_MODE,      /* the air unit does not send the size of video asked for */
-    FPVOS_END_MOVED         /* the air unit was told to go to the channel in run/fpvos/move */
+    FPVOS_END_MOVED,        /* the air unit was told to go to the channel in run/fpvos/move */
+    FPVOS_END_NO_TEMPS      /* nobody measures the transmitter's temperatures, so it stays off (fpvos_tx_live.h) */
 };
 
 #define FPVOS_SESSION_FAILS     4       /* failures in a row before it gives up */
@@ -51,6 +52,7 @@ static inline int fpvos_session_again(fpvos_session_policy *p, int code, int64_t
     switch (code) {
     case FPVOS_END_STOPPED:
     case FPVOS_END_SCREEN:
+    case FPVOS_END_NO_TEMPS:
         return 0;
     case FPVOS_END_NO_AIR_UNIT:
     case FPVOS_END_PAIRING:

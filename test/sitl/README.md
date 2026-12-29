@@ -43,7 +43,7 @@ of the air unit (`fetch.sh`). A simulated second takes 5 to 20 s at 20 MHz and m
 - That the DSP's machine code does what the C models do, or in time. That the L1C's program behaves as modelled.
 - How much of the goggles' processors is left, and what DJI's own services do beside us.
 - Decoding, colours, latency on the screen.
-- Heat and power. The amplifier's temperature is a number here.
+- Heat and power. The amplifier's temperature is a number here, and always measured. In the goggles nothing measures it yet, and the real L1C then refuses to transmit (`fpvos_l1c_temps_test`).
 - Caddx's own radio firmware, which pairs at 2.5 MHz. Only Open8030 runs here.
 
 ## Licences

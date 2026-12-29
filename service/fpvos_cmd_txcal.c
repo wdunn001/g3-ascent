@@ -501,7 +501,8 @@ int cmd_tx_cal(int argc, char **argv) {
             tx_tlm.reject_mask != 0u) {
             char rbuf[128];
             fpvos_tx_fmt_reject(tx_tlm.reject_mask, rbuf, sizeof rbuf);
-            fprintf(stderr, "tx-cal: refusing --live-tx: stock TX power solver rejected (%s)\n", rbuf);
+            fprintf(stderr, "tx-cal: refusing --live-tx: stock TX power solver rejected (%s)%s\n", rbuf,
+                    tx_tlm.temp_flags & 1u ? "" : ": nobody measures the transmitter's temperatures");
             goto restore;
         }
         printf("tx-cal: TX power solved region=%u(%s) ant=%u req=%+.1fdBm -> eff=%+.1fdBm idx=%u rfic=0x%02x dig=0x%02x PA=%d/%dC Die=%.1fC\n",

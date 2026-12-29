@@ -2419,6 +2419,10 @@ int cmd_join(int argc, char **argv) {
                     fpvos_tx_fmt_reject(tx_tlm.reject_mask, rbuf, sizeof rbuf);
                     fprintf(stderr, "join: refusing --live-tx: stock TX power solver rejected (%s)\n", rbuf);
                     tuned = 0;
+                    if ((tx_tlm.reject_mask & FPVOS_TX_REJ_THERMAL_TRIP) && !(tx_tlm.temp_flags & 1u)) {
+                        fprintf(stderr, "join: nobody measures the transmitter's temperatures, so it stays off (docs/tx_power_and_cal.md, 3)\n");
+                        c->end = FPVOS_END_NO_TEMPS;
+                    }
                 } else {
                     printf("join: TX power solved region=%u(%s) ant=%u req=%+.1fdBm cap=%+.1fdBm -> "
                            "regcap=%+.1fdBm eff=%+.1fdBm idx=%u rfic=0x%02x dig=0x%02x PA=%d/%dC Die=%.1fC\n",

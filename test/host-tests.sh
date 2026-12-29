@@ -126,6 +126,9 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen \
   service/open8030_mac.c service/open8030_dev.c service/s2_loader.c service/fpvos_tx_cal.c \
   test/fpvos_txlimits_test.c -lm -lpthread -o /tmp/fpvos_txlimits_test
 /tmp/fpvos_txlimits_test
+# The L1C program itself, with memory where its registers are: nothing is transmitted without live temperatures
+cc -std=c11 -O1 -no-pie -fno-pie -Wall -Wextra -Werror -Iinclude -Igen test/fpvos_l1c_temps_test.c -o /tmp/fpvos_l1c_temps_test
+timeout 60 /tmp/fpvos_l1c_temps_test
 # The receiver on simulated air (test/sitl; the rest of it needs the air unit's sources): carriers off by 10 ppm, every width and rate, replies
 cc -std=c11 -D_GNU_SOURCE -O2 -no-pie -fno-pie -Wall -Wextra -Werror -Iinclude -Igen -Itest/sitl \
   test/sitl/phy_test.c test/sitl/phy_dl.c test/sitl/phy_ul.c test/sitl/chan.c test/sitl/sim.c \

@@ -492,6 +492,7 @@ static const char *end_text(int code) {
     case FPVOS_END_SETTING:     return "Another setting";
     case FPVOS_END_NO_MODE:     return "The air unit has no such video mode";
     case FPVOS_END_MOVED:       return "To another channel";
+    case FPVOS_END_NO_TEMPS:    return "Transmitter off: its temperature is not measured";
     default:                    return "The receiver crashed";
     }
 }

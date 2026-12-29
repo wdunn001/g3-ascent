@@ -6,7 +6,7 @@ This document describes how `fpvos` reproduces the stock DJI Goggles 3 Sparrow2 
 
 1. **Volatile RAM only, zero proprietary blobs in git:** No DJI firmware images, `pwr.bin`, `rf_nvram.bin`, or `amt.bin` dumps are ever committed. All calibration tables are read read-only from the goggles' own partitions at boot and staged into volatile Sparrow2 SHARERAM. Nothing is ever written to `/system`, `/vendor`, or `/cali`.
 2. **Stock parity as the safety boundary:** Rather than relying on an uncalibrated static RFIC register clamp (`0x15`), L1C runs the same regulatory table lookup, unit-specific factory calibration interpolation, temperature compensation curve, resonator/LPF tuning, and cold-switching sequence as DJI's stock O4 L1C firmware. Operating inside the stock calibration envelope keeps the external PA, SPDT switches, and spectral mask inside the certified operating area without requiring invasive RF hardware modifications.
-3. **Fail-closed calibration and thermal gates:** Live TX is strictly refused if any of the three on-device calibration blobs fails structural validation, if the factory calibration bit (`amt[8] & 0x80`) is unset, if the channel is marked forbidden (`0x9c`) in `pwr.bin`, or if any live `scp.img` thermistor reading is invalid or over limit.
+3. **Fail-closed calibration and thermal gates:** Live TX is strictly refused if any of the three on-device calibration blobs fails structural validation, if the factory calibration bit (`amt[8] & 0x80`) is unset, if the channel is marked forbidden (`0x9c`) in `pwr.bin`, or if the temperatures are not being measured, impossible or over the limit (section 3: at present nothing measures them, so live TX is always refused).
 4. **L1C-authoritative gain control:** The host never programs RFIC TX gain codes above the legacy `0x15` cap in host-built RFC SPI buffers. Both AP (`ap_fpvos.c`) and L1C (`l1c_fpvos.c`) enforce `gain <= 0x15` on host-supplied SPI programs; only L1C overwrites Bank-0 `0x17`/`0x3f` (in its local stack copy) and TXDFE `d[16]` with the stock-solved `(rfic_tx_gain, txdfe_dig_gain)` right before firing.
 
 ---
@@ -53,21 +53,36 @@ Closed-loop dynamic TPC (adapting goggles TX power dynamically to air-unit RSSI/
 
 ---
 
-## 3. Live `scp.img` thermal protection & duty-cycle guard
+## 3. Thermal protection & duty-cycle guard
 
-Stock `scp.img` runs continuously on the Sparrow2 SCP core and updates live thermistors in shared SRAM:
+**The transmitter is off until something measures the temperatures.** Up to 2026-12-29 the limits below acted on leftovers:
 
-- `0x61000540` (`int16_t`, °C): RFIC1/FEM ch0 PA thermistor
-- `0x61000544` (`int16_t`, °C): RFIC1/FEM ch1 PA thermistor
-- `0x61000714` (`int16_t`, 0.1 °C): Sparrow2 SoC die TSEN
+- DJI's AP program runs the radio's slow ADC (`0x48046000`), to which the two amplifier thermistors and the chip's sensors are wired. We load our
+  own AP program in its place, and it does not touch that ADC. `scp.img`, which we do load, was thought to measure; an fpvOS developer took it
+  apart and reports no ADC code in it (we have not repeated that). On another project's goggles the values stayed at 0 for good once cleared.
+- What L1C read at `0x61000540`, `0x61000544` and `0x61000714` was therefore what DJI's program had left there. The runs at the end of this page
+  show it: 54/52 C and 53.6 C in the audit, and the same to the tenth after 15 s of transmitting.
+- With the smaller `scp.img` (46,816 bytes) the three are at `0x6100053c`, `0x61000540` and `0x610006d4`, so not even the places were right for all.
 
-L1C polls these sensors at 10 Hz (`dsp/m7/l1c_fpvos.c`) and re-checks them before every live TX fire:
+L1C now takes temperatures only from `struct fpvos_l1c_temps` (`include/fpvos_tx_live.h`) in its own memory, which it clears when it starts. Each of
+the three sensors has a count of finished conversions. A set counts as live only while every count has gone up within the last second
+and at least one of the values has changed within the last minute. **Nothing writes it yet**, so every live transmission is refused with `THERMAL_TRIP`, and
+the menu says "Transmitter off: its temperature is not measured". Without replies an air unit sends no video.
+
+What has to come first: our AP program running the ADC, the inputs of the two amplifiers known, and the readings compared with DJI's on goggles at
+two temperatures, with the amplifiers off.
+
+L1C looks 10 times a second (`dsp/m7/l1c/txdfe.c`), and the result is checked before every burst, also before a program that comes without samples
+(`tx-cal --no-txdfe`), and before the internal loopback, which switches on the transmitter inside the chip:
 
 | Condition | Action in L1C |
 |---|---|
-| Any sensor reads `0` or out of physical range (`PA ∉ (-40, 140) °C`, `Die ∉ (-40, 140) °C`) | Marked invalid → immediate hard thermal cutoff (`FPVOS_TX_REJ_THERMAL_TRIP`), until it reads properly again |
+| No live readings, or one that is `0` or out of physical range (`PA ∉ (-40, 140) °C`, `Die ∉ (-40, 140) °C`) | Hard thermal cutoff (`FPVOS_TX_REJ_THERMAL_TRIP`), until there are good ones again. Readings that stop are noticed after 1.2 s at most |
 | `PA0 ≥ 80 °C` or `PA1 ≥ 80 °C` or `Die ≥ 90.0 °C` | Automatic `-6.0 dB` thermal throttle + live gain re-solve |
 | `PA0 ≥ 85 °C` or `PA1 ≥ 85 °C` or `Die ≥ 95.0 °C` | Hard TX lockout: PAs off, TXDFE powered down, no replies. The scheduler keeps its rhythm, and replies go on by themselves once all sensors are below 80 °C / 90.0 °C (`fpvos_tx_temps_hold()`) |
+
+To see for yourself, without transmitting: `fpvos_view tx-safe temps` (`docs/bench/scripts/09-temps.sh`). It loads the radio programs, tunes to
+nothing, sets what DJI's programs left to 0 and looks for a minute whether it comes back. `NOT MEASURED` is the expected result.
 
 Additionally, L1C maintains a **100 ms sliding-window TX duty-cycle guard** (`fpvos_tx_duty_*`, `TG_S2DSP_TX_DUTY_MAX_TICKS = 6,144,000` ticks = 50% of 100 ms at 122.88 MHz). Normal fpvOS uplink replies (~1.90 ms every 5.63 ms ≈ 33.6% at 5–20 MHz, and every 4.23 ms ≈ 44.7% at 40 MHz) stay under the ceiling; any scheduling bug or burst flood attempting >50% duty is blocked in L1C before RFC arming. On `HardFault_Handler`, L1C unconditionally zeros `RF_GPIO_BANK1` and powers down TXDFE before halting.
 
@@ -122,7 +137,7 @@ Because every step below keeps the goggles unmodified (no dummy loads or externa
    fpvos_view tx-safe audit
    ```
    Confirms all 5 checks pass:
-   - `[audit 1/5]` `pwr.bin` + `rf_nvram.bin` + `amt.bin` staged and validated (`blobs=0x7`), live SCP thermistors valid (room temp ~25–45 °C).
+   - `[audit 1/5]` `pwr.bin` + `rf_nvram.bin` + `amt.bin` staged and validated (`blobs=0x7`), live temperatures. **This one fails at present, and `[audit 4/5]` and `[audit 5/5]` with it** (section 3): nothing measures them.
    - `[audit 2/5]` Forbidden channels (`5725 MHz`, `5845 MHz`) rejected with `FORBIDDEN_CH`.
    - `[audit 3/5]` RX-only `ANT4` and out-of-band `5400 MHz` rejected (`BAD_ANT`, `BAD_FREQ`).
    - `[audit 4/5]` All 4 TX antennas × 3 channels solve cleanly with monotonic gain indices and sensible `amt_trim` / `tcomp`.
@@ -136,7 +151,7 @@ Because every step below keeps the goggles unmodified (no dummy loads or externa
    ```
    Verify `ce` clamps `eff=+12.5 dBm` even when requesting `+24 dBm`, while `fcc` respects `pwr.bin`'s FCC channel cap.
 
-3. **Staged live bring-up (monitoring live SCP PA thermistors):**
+3. **Staged live bring-up (refused until the temperatures are measured, section 3):**
    ```sh
    # Step 1: low-power bench link (+4 dBm), confirm clean join + exit thermal telemetry
    fpvos_view join --assets=DIR --live-tx --tx-power=4 --seconds=15
@@ -148,6 +163,8 @@ Because every step below keeps the goggles unmodified (no dummy loads or externa
 
 ### Verified on Goggles 3 (`zv902`, fw `01.00.1600`)
 
-- `tx-safe audit`: **5/5 PASS (`errors=0`)** — auto-detected `region=0 (cc=US)` from `cp_nvram.bin +0x52`, validated real `pwr.bin` + `rf_nvram.bin` + `amt.bin` (`blobs=0x7`), live `scp.img` sensors `PA0=54°C / PA1=52°C / Die=53.6°C`, forbidden-channel lockouts (`5725`/`5845 MHz`), RX-only/OOB rejections, 4-antenna × 3-channel solver matrix, and PA-OFF internal loopback TX cal (**IRR 28.9 → 76.6 dB, LO −40.9 → −63.0 dBc**).
+The temperatures in these runs were left over from DJI's firmware, not measured (section 3).
+
+- `tx-safe audit`: **5/5 PASS (`errors=0`)** — auto-detected `region=0 (cc=US)` from `cp_nvram.bin +0x52`, validated real `pwr.bin` + `rf_nvram.bin` + `amt.bin` (`blobs=0x7`), `PA0=54°C / PA1=52°C / Die=53.6°C`, forbidden-channel lockouts (`5725`/`5845 MHz`), RX-only/OOB rejections, 4-antenna × 3-channel solver matrix, and PA-OFF internal loopback TX cal (**IRR 28.9 → 76.6 dB, LO −40.9 → −63.0 dBc**).
 - `tx-safe solve`: verified `--region=ce` hard-clamps a `+24.0 dBm` request down to `eff=+12.5 dBm` (`idx=45, rfic=0x41`), while `--region=fcc` solves `eff=+24.0 dBm` (`idx=22, rfic=0xc2`, capped by `pwr.bin` `+29.0 dBm`).
 - `join --live-tx --width=auto:20 --quad --seconds=15` (paired air unit on CH 15, `+12.5 dBm` default, full stock RF GPIO IOMUX active): PA-OFF TX cal converged (**IRR 30.4 → 66.5 dB, LO −39.5 → −53.9 dBc**), **2,656/2,656** cold-switching uplink replies fired (`misses=0, late=0, wd=0, duty_rej=0`), 20 MHz MCS 10 (17.9 Mbps) decoded **3,794/3,794** halves and **865/865** 1080p60 pictures with 0 drops/errors, `PA=54/52°C Die=53.6°C`, and stock O4 restored cleanly on exit.
