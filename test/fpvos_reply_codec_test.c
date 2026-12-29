@@ -93,12 +93,20 @@ static void test_gold(void) {
     assert(!memcmp(a, b, 128u));
 }
 
-/* The check byte's rule has no source but the code (open8030_phy_ctrl_check()): what is compared with this pins the bytes
- * it is made of and the rule as it is now; it does not show the rule to be right. */
+/* The check byte's rule has no source but the code (open8030_phy_ctrl_check()): this pins the bytes it is made of and the rule as it
+ * is now; it does not show the rule to be right. A step is put another way here, so that a change in the code's table shows: times
+ * x^2 modulo x^6 + x^5 + x + 1, and nothing for 248 and more. */
+static uint8_t check_step(uint8_t v) {
+    unsigned x = (unsigned)v << 2;
+    if (v >= 248u) return 0u;
+    for (int bit = 9; bit >= 6; bit--) if (x >> bit & 1u) x ^= 0x63u << (bit - 6);
+    return (uint8_t)x;
+}
+
 static uint8_t expect_phy_check(const uint8_t body[7]) {
-    uint8_t acc = open8030_crc8_update(0u, body + 1, 5u);
-    const uint8_t tail = (uint8_t)(body[6] | 0xf0u);
-    return open8030_crc8_step((uint8_t)(acc ^ tail));
+    uint8_t acc = 0u;
+    for (int i = 1; i <= 5; i++) acc = check_step((uint8_t)(acc ^ body[i]));
+    return check_step((uint8_t)(acc ^ body[6] ^ 0xf0u)); /* (its upper half is not sent, and counts as ones) */
 }
 
 static void test_ctl(void) {
@@ -108,6 +116,15 @@ static void test_ctl(void) {
     memset(body, 0, 7u);
     body[6] = 0x08u;
     assert(!memcmp(msg + 1, body + 1, 6u) && msg[0] == expect_phy_check(body));
+
+    /* docs/architecture.md, "Rate request": MCS 6 is `f3 05 00 c8`, and once it is given the command goes to 0 */
+    fpvos_reply_ctl_rate(msg, 6, 1);
+    assert(!memcmp(msg + 1, (const uint8_t[]){ 0xf3, 0x05, 0x00, 0xc8, 0, 0 }, 6u));
+    fpvos_reply_ctl_rate(msg, 6, 0);
+    assert(!memcmp(msg + 1, (const uint8_t[]){ 0xf0, 0x05, 0x00, 0xc8, 0, 0 }, 6u));
+    /* "The air unit's power": `6 | dBm << 4 | direction << 12`, down is 2. 21 dBm: 0x2156 */
+    fpvos_reply_ctl_power(msg, 21);
+    assert(!memcmp(msg + 1, (const uint8_t[]){ 0x18, 0x08, 0x56, 0x21, 0, 0 }, 6u));
 
     for (int ask = 0; ask < 2; ask++) {
         for (int mcs = -1; mcs <= 10; mcs++) {

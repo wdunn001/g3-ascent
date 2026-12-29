@@ -1,5 +1,7 @@
 /*
- * fpvos_reply_link_types_test.c — every host reply kind through fpvos_link_next + fpvos_reply_bits.
+ * fpvos_reply_link_types_test.c — every host reply kind through fpvos_link_next, fpvos_reply_bits and fpvos_reply_wave, and off the air again
+ * with the simulated air unit's receiver (test/sitl/phy_ul.c), which is written against docs/architecture.md and shares only the header's
+ * order of bits with fpvos_reply.c.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -12,12 +14,33 @@
 #include "fpvos_link.h"
 #include "fpvos_reply.h"
 #include "open8030_mac.h"
+#include "phy.h"
 
 static const uint8_t k_ground[4] = { 4, 3, 2, 1 }, k_air[4] = { 0xaa, 0xbb, 0xcc, 0xdd };
 
 static int bits_ok(uint8_t seq, const uint8_t ctl[7], const uint8_t *packet, size_t len) {
-    uint8_t bits[FPVOS_REPLY_SYMBOLS * FPVOS_REPLY_TONES];
-    return fpvos_reply_bits(seq, ctl, packet, len, bits) == 0;
+    static uint8_t bits[FPVOS_REPLY_SYMBOLS * FPVOS_REPLY_TONES];
+    static ar8030_ci16 wave[FPVOS_REPLY_OUT_SAMPLES];
+    static ar8030_cf air[FPVOS_REPLY_OUT_SAMPLES];
+    static sitl_ul got;
+    const uint8_t id = k_air[0] ^ k_air[1] ^ k_air[2] ^ k_air[3];
+    if (fpvos_reply_bits(seq, ctl, packet, len, bits) != 0) return 0;
+    if (fpvos_reply_wave(id, bits, 700.0, 500.0f, wave, FPVOS_REPLY_OUT_SAMPLES) != FPVOS_REPLY_OUT_SAMPLES) return 0;
+    for (size_t i = 0u; i < FPVOS_REPLY_OUT_SAMPLES; i++) air[i] = (ar8030_cf){ wave[i].i, wave[i].q };
+    if (!sitl_ul_take(air, (int)FPVOS_REPLY_OUT_SAMPLES, id, &got) || !got.head_ok || !got.data_ok) return 0;
+    if (got.seq != (seq & 15)) return 0;
+
+    /* the header: 28 PHY bits, of which 9 and 10 are set and 4 are the number's; 52 of the control message */
+    for (int i = 0; i < 80; i++) {
+        const int bit = got.info[i >> 3] >> (i & 7) & 1;
+        const int want = i >= 28 ? ctl[(i - 28) >> 3] >> ((i - 28) & 7) & 1 : i >= 14 && i < 18 ? seq >> (i - 14) & 1 : i == 9 || i == 10;
+        if (bit != want) return 0;
+    }
+    /* the block: length, 2 zero bytes, number << 4, the packet, zeros up to the checksum (which the receiver has looked at) */
+    uint8_t want[142] = { 0 };
+    want[0] = (uint8_t)(len >> 8), want[1] = (uint8_t)len, want[4] = (uint8_t)(seq << 4);
+    memcpy(want + 5, packet, len);
+    return !memcmp(got.block, want, sizeof want);
 }
 
 static void expect_ctl_none(const uint8_t ctl[7]) {

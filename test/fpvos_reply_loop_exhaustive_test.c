@@ -131,14 +131,12 @@ static void test_times_queue_and_zero_count(void) {
 static void test_command_resend(void) {
     static fpvos_reply_loop l;
     loop_zero(&l);
-    fpvos_link rate = link_plain(), key, plain;
+    fpvos_link rate = link_plain(), key, plain = link_plain();
     rate.mcs = 5;
     rate.mcs_left = 100u;
     key = rate;
     key.key_left = 100u;
     key.mcs = FPVOS_LINK_NO_MCS;
-    plain = rate;
-    plain.mcs_left = 0u;
     key.mcs_left = 0u;
     uint32_t no = 0u;
     load_all_bit_patterns(&l, &no);
@@ -151,8 +149,9 @@ static void test_command_resend(void) {
     assert(fpvos_link_message(&key, 0u, -493312.5, 500.0f, l.in) == 0);
     assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_COMMAND, 2u, ++no)) == 1u);
 
-    for (uint32_t i = 0u; i < 5u; i++) {
+    for (uint32_t i = 0u; i < 9u; i++) { /* and when the queue is through, what is always said again */
         fpvos_link *who = i < 3u ? &rate : i < 5u ? &key : &plain;
+        assert((l.tail == l.head) == (i >= 5u));
         assert_next(&l, who);
     }
     assert(l.tail == l.head);
@@ -239,7 +238,18 @@ static void test_width_key_and_fall_times(void) {
     load_always_message(&l, &no);
     assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_GO, 0u, ++no)) == 1u);
 
-    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_WIDTH, 99u, ++no)) == 1u && !l.have_width);
+    /* codes there are none of: taken, so that the host does not say them for ever, and nothing is changed by them */
+    static fpvos_reply_loop was;
+    static const uint8_t k_none[] = { 0u, 1u, FPVOS_SAY_KEY + 1u, 99u, 255u };
+    for (unsigned i = 0u; i < sizeof k_none; i++) {
+        memset(l.in, 0x77, sizeof l.in);
+        was = l;
+        const uint32_t head = FPVOS_SAY_HEAD(FPVOS_SAY_WIDTH, k_none[i], ++no);
+        assert(take_order(&l, head) == 1u);
+        was.in[FPVOS_LOOP_WORDS] = l.in[FPVOS_LOOP_WORDS];
+        was.last = no;
+        assert(!memcmp(&l, &was, sizeof l));
+    }
     fpvos_link wa = idle;
     fpvos_link_ask_width(&wa, 4u);
     assert(fpvos_link_message(&wa, 0u, -493312.5, 500.0f, l.in) == 0);
