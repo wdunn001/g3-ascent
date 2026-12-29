@@ -9,6 +9,7 @@
 #include "fpvos_session.h"
 
 #include <errno.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,20 +116,62 @@ static int radio_taken(void) {
 /* ---- status and log ---- */
 
 static int g_status_on;
+static pthread_mutex_t g_status_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static void status_write(int with_pid, const char *tone, const char *value, const char *detail, const char *shortv, int level) {
     static char last[512];
     char path[320], text[512];
-    if (!g_status_on || fpvos_run_file(path, sizeof path, TG_HOME_STATUS) != 0) return;
+    pthread_mutex_lock(&g_status_mu);
+    if (!g_status_on || fpvos_run_file(path, sizeof path, TG_HOME_STATUS) != 0) {
+        pthread_mutex_unlock(&g_status_mu);
+        return;
+    }
     int n = with_pid ? tg_status_self(text, sizeof text) : 0;
-    if (n < 0 || (size_t)n >= sizeof text) return;
+    if (n < 0 || (size_t)n >= sizeof text) {
+        pthread_mutex_unlock(&g_status_mu);
+        return;
+    }
     n += snprintf(text + n, sizeof text - (size_t)n, "tone=%s\nvalue=%s\ndetail=%s\nshort=%s\npill=picture %s -\n",
                   tone, value, detail, shortv, tone);
-    if ((size_t)n >= sizeof text) return;
+    if ((size_t)n >= sizeof text) {
+        pthread_mutex_unlock(&g_status_mu);
+        return;
+    }
     if (level >= 0) n += snprintf(text + n, sizeof text - (size_t)n, "glyph=signal\nlevel=%d\n", level);
-    if ((size_t)n >= sizeof text || !strcmp(text, last)) return;
+    if ((size_t)n >= sizeof text || !strcmp(text, last)) {
+        pthread_mutex_unlock(&g_status_mu);
+        return;
+    }
     if (tg_status_store(path, text) == 0) memcpy(last, text, sizeof last);
+    pthread_mutex_unlock(&g_status_mu);
 }
+
+#ifdef FPVOS_SESSION_THREAD_TEST
+#include <unistd.h>
+
+static volatile unsigned g_session_stop;
+
+static void *session_status_worker(void *unused) {
+    (void)unused;
+    while (!g_session_stop) {
+        fpvos_session_status("amber", "Video", "stress", "Video", 2);
+        usleep(300);
+    }
+    return NULL;
+}
+
+int fpvos_session_thread_test(unsigned ms) {
+    fpvos_session_status_on();
+    g_session_stop = 0u;
+    pthread_t t[4];
+    for (int i = 0; i < 4; i++)
+        if (pthread_create(&t[i], NULL, session_status_worker, NULL) != 0) return 1;
+    usleep((useconds_t)ms * 1000u);
+    g_session_stop = 1u;
+    for (int i = 0; i < 4; i++) pthread_join(t[i], NULL);
+    return 0;
+}
+#endif
 
 void fpvos_session_status_on(void) { g_status_on = 1; }
 

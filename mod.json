@@ -100,6 +100,7 @@
           "service/fpvos_cmd_txcal.c",
           "service/fpvos_tx_cal.c",
           "service/fpvos_join.c",
+          "service/fpvos_join_reader.c",
           "service/fpvos_session.c",
           "service/fpvos_osd_link.c"
         ],

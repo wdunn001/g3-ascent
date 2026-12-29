@@ -116,6 +116,10 @@ void fpvos_session_status(const char *tone, const char *value, const char *detai
 /* Start the log anew when it is full: run/ is on flash. */
 void fpvos_session_log_cap(void);
 
+#ifdef FPVOS_SESSION_THREAD_TEST
+int fpvos_session_thread_test(unsigned ms);
+#endif
+
 /* The setting "Max bandwidth", MHz */
 int fpvos_setting_width(void);
 /* "Air unit power" and "Low power while disarmed" */
