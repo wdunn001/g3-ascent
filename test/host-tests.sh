@@ -155,3 +155,5 @@ bash test/lane-a-fuzz-join.sh
 bash test/lane-a-leaks.sh
 # The video record framer, fuzzed under ASan and UBSan
 bash test/lane-a-fuzz-rec.sh
+# Radio bridge answers and stream slots over a fake USB device
+bash test/lane-a-fuzz-usb.sh
