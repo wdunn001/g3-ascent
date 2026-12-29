@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Lane a-test-mac: exhaustive host tests for service/open8030_mac.c (repo root; cc only).
+# Not wired into test/host-tests.sh; run this script (or .try/run) for lane coverage.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
