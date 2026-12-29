@@ -288,7 +288,7 @@ void ar8030_ldpc_encode_short(const uint8_t *info, int n, int z, uint8_t *parity
             if (k_base[r][c] < 0) continue;
             for (int i = 0; i < z; i++) {
                 const int at = c * z + (i + k_base[r][c] * z / AR8030_LDPC_Z) % z;
-                if (at < n) sum[r][i] ^= info[at];
+                if (at < n) sum[r][i] ^= info[at] & 1u;
             }
         }
         for (int i = 0; i < z; i++) parity[i] ^= sum[r][i]; /* all rows together leave only the first column */

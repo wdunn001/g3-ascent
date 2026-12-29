@@ -17,7 +17,9 @@
 #include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "ar8030_stream.h"
@@ -36,7 +38,8 @@ enum {
     FPVOS_END_SCREEN,       /* no picture possible, so nothing to transmit for */
     FPVOS_END_SETTING,      /* a setting has changed that it cannot change to */
     FPVOS_END_NO_MODE,      /* the air unit does not send the size of video asked for */
-    FPVOS_END_MOVED         /* the air unit was told to go to the channel in run/fpvos/move */
+    FPVOS_END_MOVED,        /* the air unit was told to go to the channel in run/fpvos/move */
+    FPVOS_END_NO_TEMPS      /* nobody measures the transmitter's temperatures, so it stays off (fpvos_tx_live.h) */
 };
 
 #define FPVOS_SESSION_FAILS     4       /* failures in a row before it gives up */
@@ -49,6 +52,7 @@ static inline int fpvos_session_again(fpvos_session_policy *p, int code, int64_t
     switch (code) {
     case FPVOS_END_STOPPED:
     case FPVOS_END_SCREEN:
+    case FPVOS_END_NO_TEMPS:
         return 0;
     case FPVOS_END_NO_AIR_UNIT:
     case FPVOS_END_PAIRING:
@@ -79,6 +83,16 @@ static inline void fpvos_session_channel(fpvos_session_place *p, int code, int m
     } else if (code == FPVOS_END_NO_AIR_UNIT && p->away >= 0) {
         p->now = p->now == p->home ? p->away : p->home;
     }
+}
+
+/* Which pair file there is: the receiver writes it anew when an air unit has taken us. The session looks at it because the receiver can end for
+ * any reason after that, and an air unit that is paired has left pairing mode: one that pairs would not talk to it. 0: there is none. */
+static inline uint64_t fpvos_session_pair_mark(const char *assets) {
+    char path[512];
+    struct stat st;
+    const int n = snprintf(path, sizeof path, "%s/pair", assets);
+    if (n < 0 || (size_t)n >= sizeof path || stat(path, &st) != 0) return 0u;
+    return ((uint64_t)st.st_mtim.tv_sec * 1000000000u + (uint64_t)st.st_mtim.tv_nsec) ^ (uint64_t)st.st_ino << 40 ^ 1u;
 }
 
 /* Whether a process holds a lock on the file. */
@@ -133,5 +147,25 @@ int fpvos_unit_use(const uint8_t air[4], pid_t *writer);
 int fpvos_unit_done(const uint8_t air[4]);
 
 int cmd_session(int argc, char **argv);
+
+#ifdef FPVOS_SESSION_FUZZ
+/* Branches exercised by test/session_fuzz.c (fixed seeds, ASan/UBSan). */
+typedef struct {
+    unsigned setting_key, setting_miss;
+    unsigned power_file, power_setting;
+    unsigned video_ok, video_def;
+    unsigned wb_kelvin_ok, wb_kelvin_bad, wb_not_kelvin;
+    unsigned strips_on, strips_off, strips_matched, strips_clear;
+    unsigned data_write, data_unlink;
+    unsigned unit_same, unit_take, unit_swap, unit_load;
+    unsigned unit_has_file, unit_no_file;
+    unsigned cmd_pair, cmd_plain;
+    unsigned child_bind, child_mode;
+} fpvos_session_fuzz_hit;
+
+extern fpvos_session_fuzz_hit g_fpvos_session_fuzz_hit;
+
+void fpvos_session_fuzz_reset(void);
+#endif
 
 #endif /* FPVOS_SESSION_H */

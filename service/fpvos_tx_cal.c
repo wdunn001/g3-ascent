@@ -12,8 +12,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "fpvos_session.h"
+#include "fpvos_tx_live.h"
 #include "fpvos_view_internal.h"
 #include "s2_loader.h"
 #include "tg_fpvos_contract.h"
@@ -356,10 +358,68 @@ static void print_tlm_solve(const char *tag, uint32_t freq_khz, uint8_t ant, dou
     int8_t pa1    = (int8_t)((t->temps_word >> 8) & 0xffu);
     int16_t die   = (int16_t)((t->temps_word >> 16) & 0xffffu);
     printf("%s f=%u ant=%u req=%+.1f | rej=0x%x(%s) | cap=%+.1f eff=%+.1f off=%+.2f amt=%+.1f calT=%dC tcomp=%+.1f | "
-           "idx=%2u rfic=0x%02x dig=0x%02x res=(%02x,%02x) | SCP(PA0=%dC PA1=%dC Die=%.1fC)\n",
+           "idx=%2u rfic=0x%02x dig=0x%02x res=(%02x,%02x) | temps(PA0=%dC PA1=%dC Die=%.1fC)\n",
            tag, freq_khz, ant, req_dbm, t->reject_mask, rbuf,
            0.5 * regcap, 0.5 * efftgt, 0.25 * antoff, 0.5 * amttrm, calt, 0.5 * tcomp,
            idx, rfic, dgain, res45, res41, pa0, pa1, 0.1 * die);
+}
+
+/* `tx-safe temps`: does anything measure the temperatures while our radio programs run? Nothing is tuned and no transmit command is
+ * sent. What DJI's programs left in the memory is set to 0; what is there later is new. */
+static int stock_temps_read(int set, uint32_t word[3], struct fpvos_tx_temps *t) {
+    for (int i = 0; i < 3; i++)
+        if (s2_bridge_read_shm(k_fpvos_stock_temps[set][i], &word[i], 4u, 1000) != 0) return -1;
+    fpvos_tx_temps_eval((int16_t)word[0], (int16_t)word[1], (int16_t)word[2], t);
+    return 0;
+}
+
+static int tx_safe_temps(int seconds) {
+    uint32_t word[2][3];
+    struct fpvos_tx_temps t;
+    int there[2], found = 0, written = 0;
+    for (int s = 0; s < 2; s++) {
+        if (stock_temps_read(s, word[s], &t) != 0) goto unread;
+        there[s] = t.valid;
+        found |= there[s];
+        printf("tx-safe: temps: left at 0x%08x, 0x%08x, 0x%08x: %d C, %d C, %.1f C%s\n", k_fpvos_stock_temps[s][0], k_fpvos_stock_temps[s][1],
+               k_fpvos_stock_temps[s][2], t.pa_ch0_c, t.pa_ch1_c, 0.1 * t.soc_die_d10, t.valid ? "" : " (not temperatures)");
+    }
+    for (int s = 0; s < 2; s++) {
+        for (int i = 0; there[s] && i < 3; i++) {
+            const uint32_t zero = word[s][i] & 0xffff0000u; /* the other half is not ours to know */
+            if (s2_bridge_write_shm(k_fpvos_stock_temps[s][i], &zero, 4u, 1000) != 0) {
+                fprintf(stderr, "tx-safe: temps: could not clear 0x%08x\n", k_fpvos_stock_temps[s][i]);
+                return 1;
+            }
+        }
+    }
+    for (int k = 0; found && k <= seconds && !g_stop; k++) {
+        for (int s = 0; s < 2; s++) {
+            if (!there[s]) continue;
+            if (stock_temps_read(s, word[s], &t) != 0) goto unread;
+            const int now = t.pa_ch0_c || t.pa_ch1_c || t.soc_die_d10;
+            written |= now;
+            if (now || k % 10 == 0)
+                printf("tx-safe: temps: %3d s after clearing: %d C, %d C, %.1f C\n", k, t.pa_ch0_c, t.pa_ch1_c, 0.1 * t.soc_die_d10);
+        }
+        fflush(stdout);
+        usleep(1000000);
+    }
+    if (g_stop) return 1;
+    struct fpvos_l1c_temps m;
+    if (s2_bridge_read_shm(FPVOS_L1C_TEMPS_GLOBAL, &m, sizeof m, 1000) != 0) goto unread;
+    printf("tx-safe: temps: our own readings: %s, counts %u, %u, %u\n", m.magic == FPVOS_L1C_TEMPS_MAGIC ? "there" : "none", m.count[0], m.count[1], m.count[2]);
+    static const char *const k_say[3] = {
+        "UNDECIDED: DJI's programs left no temperatures at either place",
+        "NOT MEASURED: they stayed at 0, so what was there was left over from DJI's programs",
+        "WRITTEN: something still writes them. Compare them with DJI's before trusting them",
+    };
+    const int v = fpvos_stock_temps_verdict(found, written);
+    printf("tx-safe: temps: %s\n", k_say[v]);
+    return v ? 0 : 1;
+unread:
+    fprintf(stderr, "tx-safe: temps: the radio's memory could not be read\n");
+    return 1;
 }
 
 int cmd_tx_safe(int argc, char **argv) {
@@ -369,6 +429,7 @@ int cmd_tx_safe(int argc, char **argv) {
     uint32_t freq_khz = 5839000u;
     uint8_t ant = 2u, mode = 2u, mimo = 0u;
     int32_t rx_gain = 0;
+    int seconds = 60;
 
     for (int i = 2; i < argc; i++) {
         if (!strncmp(argv[i], "--region=", 9)) reg_str = argv[i] + 9;
@@ -378,6 +439,7 @@ int cmd_tx_safe(int argc, char **argv) {
         else if (!strncmp(argv[i], "--ant=", 6)) ant = (uint8_t)strtoul(argv[i] + 6, NULL, 0);
         else if (!strncmp(argv[i], "--mode=", 7)) mode = (uint8_t)strtoul(argv[i] + 7, NULL, 0);
         else if (!strcmp(argv[i], "--mimo")) mimo = 1u;
+        else if (!strncmp(argv[i], "--seconds=", 10)) seconds = atoi(argv[i] + 10);
         else if (!strncmp(argv[i], "--rx-gain=", 10)) rx_gain = atoi(argv[i] + 10);
     }
 
@@ -399,6 +461,11 @@ int cmd_tx_safe(int argc, char **argv) {
     const s2_load_plan plan = { .ap = ap, .ap_len = ap_len, .l1c = l1c, .l1c_len = l1c_len };
     int rc = 1;
     if (fpvos_radio_load(&plan, &g_stop) != 0) goto out;
+
+    if (!strcmp(sub, "temps")) {
+        rc = tx_safe_temps(seconds < 1 ? 1 : seconds > 600 ? 600 : seconds);
+        goto restore;
+    }
 
     /* Stage explicitly requested region if not auto-detected at boot. */
     if (!reg_auto && s2_bridge_tx_pwr_stage_region(reg_blk, 3000) != 0) {
@@ -434,9 +501,10 @@ int cmd_tx_safe(int argc, char **argv) {
         int8_t pa1 = (int8_t)((tlm.temps_word >> 8) & 0xffu);
         int16_t die = (int16_t)((tlm.temps_word >> 16) & 0xffffu);
         int ok1 = (tlm.valid_mask == 0x07u && (tlm.temp_flags & 1u) != 0u && (tlm.temp_flags & 4u) == 0u);
-        printf("[audit 1/5] %s blobs=0x%x crc=0x%08x SCP(PA0=%dC PA1=%dC Die=%.1fC valid=%u)\n",
+        printf("[audit 1/5] %s blobs=0x%x crc=0x%08x temps(PA0=%dC PA1=%dC Die=%.1fC live=%u)\n",
                ok1 ? "PASS" : "FAIL", tlm.valid_mask, tlm.blob_crc, pa0, pa1, 0.1 * die, tlm.temp_flags & 1u);
         if (!ok1) errs++;
+        if (!(tlm.temp_flags & 1u)) printf("[audit 1/5] nobody measures the temperatures: L1C keeps the transmitter off\n");
 
         /* Forbidden-channel 0x9c lockout */
         const uint32_t forb[2] = { 5725000u, 5845000u };

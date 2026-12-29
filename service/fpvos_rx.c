@@ -897,6 +897,8 @@ static void partial_demod(const fpvos_rx *rx, burst_job *job) {
     base_either_way(rx, job, sure);
 }
 
+#define FPVOS_KCFO_MOST 6 /* tones either way that a burst is looked for */
+
 /* Demodulate one burst. `gated`: it was cut out on the rhythm, so symbol 0 is where the window says;
  * otherwise it is found by its energy. Only reads `rx` (tables). */
 static void burst_demod(const fpvos_rx *rx, burst_job *job) {
@@ -972,15 +974,16 @@ retry_nco:
         if (avail < 8) return;
         ar8030_symbol_bins_5m(job->cf_buf, best_o, avail, eps, job->bins);
 
-        /* Sweep the integer carrier offset in the L1 frame (tone_shift = -1). */
-        static const int k_cfo_order[3] = { 0, -1, 1 };
-        for (int ki = 0; ki < 3 && best_pcoh < 0.80f; ki++) {
+        /* Sweep the integer carrier offset in the L1 frame (tone_shift = -1): 0, -1, 1, -2, .. A tone is 1.9 ppm of 5.8 GHz, and no two
+         * crystals are the same: some 10 ppm either way. The near ones come first, so an air unit like most takes no longer. */
+        for (int ki = 0; ki <= 2 * FPVOS_KCFO_MOST && best_pcoh < 0.80f; ki++) {
+            const int kcfo = ki & 1 ? -(ki + 1) / 2 : ki / 2;
             int dsoff = 0;
-            ar8030_tones_from_bins_5m(job->bins, avail, k_cfo_order[ki], job->S_tmp);
+            ar8030_tones_from_bins_5m(job->bins, avail, kcfo, job->S_tmp);
             float pcoh = ar8030_find_pilot_lock_5m(job->S_tmp, avail, rx->u_pilots, rx->u_signs, -1, &dsoff);
             if (pcoh > best_pcoh) {
                 best_pcoh = pcoh;
-                best_kcfo = k_cfo_order[ki];
+                best_kcfo = kcfo;
                 best_dsoff = dsoff;
                 memcpy(job->S_best, job->S_tmp, (size_t)avail * AR8030_TONES_5M * sizeof(ar8030_cf));
             }

@@ -11,6 +11,14 @@
 #include "fpvos_bins_sched.h"
 #include "fpvos_bridge_cmd.h"
 
+#ifdef FPVOS_S2_FUZZ_USB
+#include "fpvos_s2_fuzz.h"
+struct s2_fuzz_usb_hit s2_fuzz_usb_hit;
+#define S2_FUZZ_HIT(F) (s2_fuzz_usb_hit.F)++
+#else
+#define S2_FUZZ_HIT(F) ((void)0)
+#endif
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -48,15 +56,30 @@ _Static_assert(S2_FIQ_WORDS_OFF + 16u <= S2_WIRE_WORDS_TLM && S2_WIRE_WORDS_TLM 
 /* A slot's size on USB, by its head. What our DSP image has worked on is short. */
 static size_t slot_wire_bytes(const uint8_t *slot) {
     const uint32_t n = rd_le32(slot + 28u);
-    if (n == S2_FIQ_WORDS_BYTES || n == S2_FIQ_SEEK_BYTES) return S2_WIRE_WORDS;
-    if (n == S2_FIQ_BURST_BYTES) return FPVOS_BURST_SLOT;
-    return n == S2_FIQ_DDC_BYTES || n == S2_FIQ_BINS_BYTES ? S2_FIQ_SLOT_BYTES / 2u : S2_FIQ_SLOT_BYTES;
+    if (n == S2_FIQ_WORDS_BYTES || n == S2_FIQ_SEEK_BYTES) {
+        S2_FUZZ_HIT(wire_words);
+        return S2_WIRE_WORDS;
+    }
+    if (n == S2_FIQ_BURST_BYTES) {
+        S2_FUZZ_HIT(wire_burst);
+        return FPVOS_BURST_SLOT;
+    }
+    if (n == S2_FIQ_DDC_BYTES || n == S2_FIQ_BINS_BYTES) {
+        S2_FUZZ_HIT(wire_half);
+        return S2_FIQ_SLOT_BYTES / 2u;
+    }
+    S2_FUZZ_HIT(wire_full);
+    return S2_FIQ_SLOT_BYTES;
 }
 
 /* 16 scheduler telemetry words (+4 AP extras from CMD_SCHED_CTL), see fpvos_tx_sched.h. */
 static void sched_tlm_parse(const uint32_t *w, size_t nwords, s2_sched_tlm *out) {
     memset(out, 0, sizeof *out);
-    if (nwords < 16u) return;
+    if (nwords < 16u) {
+        S2_FUZZ_HIT(sched_short);
+        return;
+    }
+    S2_FUZZ_HIT(sched_base);
     out->cur_gen = w[0];   out->next_tx = w[1];   out->next_frac = w[2]; out->consume_seq = w[3];
     out->fires = w[4];     out->misses = w[5];    out->late = w[6];
     out->last_bb28 = w[7]; out->last_wait = w[8]; out->last_slot = w[9];
@@ -67,12 +90,16 @@ static void sched_tlm_parse(const uint32_t *w, size_t nwords, s2_sched_tlm *out)
     out->slot_seq_lo[0] = (w[15] >> 8) & 0x3fffu;
     out->slot_seq_lo[1] = (w[15] >> 22) & 0x3ffu;
     if (nwords >= 20u) {
+        S2_FUZZ_HIT(sched_ext);
         out->duplex_writes = w[16]; out->duplex_rejects = w[17];
         out->txdfe_hold = w[18];    out->heartbeat = w[19];
     }
 }
 
 #ifdef __ANDROID__
+
+/* Another thread or a signal handler sets it */
+static int stopped(const volatile int *stop) { return stop && __atomic_load_n(stop, __ATOMIC_ACQUIRE); }
 
 #define AGENT_PROP "dji.sdrs_agent_service"
 #define AGENT_SVC  "init.svc.dji_sdrs_agent"
@@ -213,7 +240,7 @@ static int usb_wait(int vid, int pid, int ms, const volatile int *stop) {
             if (fd >= 0) close(fd);
         }
         usleep(50000);
-    } while (mono_us() < end && (!stop || !*stop));
+    } while (mono_us() < end && !stopped(stop));
     return -1;
 }
 
@@ -346,7 +373,10 @@ static int lk_read_word(int fd, uint32_t addr, uint32_t *val) {
     for (char *q = out; *q; q++) if (*q >= 'A' && *q <= 'F') *q = (char)(*q + 32);
     char *p = strstr(out, tag);
     if (!p) return -1;
-    *val = (uint32_t)strtoul(p + strlen(tag), NULL, 16);
+    char *cur = p + strlen(tag), *end = NULL;
+    const uint32_t v = (uint32_t)strtoul(cur, &end, 16);
+    if (!end || end == cur) return -1; /* no number there: not a 0 */
+    *val = v;
     return 0;
 }
 
@@ -388,7 +418,7 @@ static void ensure_power(const char *pin) {
     int fd = open(pin, O_RDWR | O_CLOEXEC);
     if (fd < 0) return;
     char v = '1';
-    if (pread(fd, &v, 1, 0) == 1 && v == '0') (void)pwrite(fd, "1", 1, 0);
+    if (pread(fd, &v, 1, 0) == 1 && v == '0') { ssize_t w = pwrite(fd, "1", 1, 0); (void)w; }
     close(fd);
 }
 
@@ -451,7 +481,7 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     r = -1;
 
     for (size_t i = 0; i < sizeof k_stage / sizeof *k_stage; i++) {
-        if ((stop && *stop) || fb_file(fd, k_stage[i].part, k_stage[i].file) < 0) goto done;
+        if (stopped(stop) || fb_file(fd, k_stage[i].part, k_stage[i].file) < 0) goto done;
     }
     /* Stage active 8 KiB pwr.bin regulatory region block into volatile SHARERAM 0x73000000. */
     {
@@ -503,7 +533,7 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     /* Confirm standalone L1C mailbox magic, version, and advancing heartbeat via single aligned dw. */
     uint32_t magic = 0u, ver = 0u, hb0 = 0u, hb1 = 0u;
     int alive = 0;
-    for (int i = 0; i < 20 && (!stop || !*stop); i++) {
+    for (int i = 0; i < 20 && !stopped(stop); i++) {
         usleep(50000);
         uint32_t m = 0u, v = 0u, h = 0u;
         if (lk_read_3words(tty, l1c_dtcm, &m, &v, &h) == 0) {
@@ -559,7 +589,7 @@ int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
                         lk_write_word(tty, (uint32_t)TG_S2DSP_CP_SYS_GATE0, 0u) == 0;
         uint32_t cmagic = 0u, cver = 0u, cready = 0u, chb0 = 0u, chb1 = 0u;
         int cp_alive = 0;
-        for (int i = 0; cp_kicked && i < 12 && (!stop || !*stop); i++) {
+        for (int i = 0; cp_kicked && i < 12 && !stopped(stop); i++) {
             usleep(40000);
             uint32_t m = 0u, v = 0u, rdy = 0u, h = 0u;
             if (lk_read_3words(tty, cp_ctrl, &m, &v, &rdy) == 0 &&
@@ -639,14 +669,16 @@ static int bridge_open(int *out_ep_in, int *out_ep_out) {
 /* Answers that nobody read: of a command whose answer was damaged, or that we gave up on. The next command would take one for its own. */
 static int g_bridge_stale_ms;
 
-/* Waits up to wait_ms for the first of them, then reads until none comes for 20 ms. */
+/* Waits up to wait_ms for the first of them, then reads until none comes for 20 ms; 1.5 s more at most, should it never stop. */
 static void bridge_drain(int fd, int ep_in, int wait_ms) {
     static uint8_t junk[16384];
-    const uint64_t end = mono_us() + (uint64_t)wait_ms * 1000u;
+    const uint64_t end = mono_us() + (uint64_t)wait_ms * 1000u, last = end + 1500000u;
     int any = 0;
-    for (;;) {
-        if (usb_bulk(fd, ep_in, junk, (unsigned)sizeof junk, 20) >= 0) any = 1;
-        else if (any || mono_us() >= end) break;
+    while (mono_us() < last) {
+        if (usb_bulk(fd, ep_in, junk, (unsigned)sizeof junk, 20) >= 0) {
+            any = 1;
+            S2_FUZZ_HIT(xfer_drain);
+        } else if (any || mono_us() >= end) break;
     }
 }
 
@@ -686,6 +718,11 @@ static int bridge_xfer_ex(uint32_t cmd, uint32_t a0, uint32_t a1,
                 }
                 ok = rn == (int)sizeof rsp &&
                      rsp.magic == FPVS_MAGIC && rsp.cmd == cmd && rsp.len <= rx_cap;
+                if (rn == (int)sizeof rsp) {
+                    if (rsp.magic != FPVS_MAGIC) S2_FUZZ_HIT(xfer_fail_magic);
+                    else if (rsp.cmd != cmd) S2_FUZZ_HIT(xfer_fail_cmd);
+                    else if (rsp.len > rx_cap) S2_FUZZ_HIT(xfer_fail_len);
+                }
             }
             if (ok && rsp.len > 0u && rx_data) {
                 size_t got = 0u;
@@ -693,22 +730,32 @@ static int bridge_xfer_ex(uint32_t cmd, uint32_t a0, uint32_t a1,
                 while (got < rsp.len) {
                     unsigned chunk = (rsp.len - got > 16384u) ? 16384u : (unsigned)(rsp.len - got);
                     int k = usb_bulk(fd, ep_in, (uint8_t *)rx_data + got, chunk, 4000);
-                    if (k == 0 && ++zlp_skips <= 8) continue;
+                    if (k == 0 && ++zlp_skips <= 8) {
+                        S2_FUZZ_HIT(xfer_zlp);
+                        continue;
+                    }
                     if (k <= 0) { ok = 0; break; }
                     got += (size_t)k;
                 }
             }
             close(fd);
             if (ok) {
+                S2_FUZZ_HIT(xfer_ok);
                 if (out_len) *out_len = rsp.len;
                 if (out_status) *out_status = rsp.status;
+                if (rsp.status != 0u) S2_FUZZ_HIT(xfer_status);
                 if (rsp.status == 0u || out_status != NULL) return 0;
                 if (!fpvs_cmd_repeats(cmd, a0)) return -1;
             } else {
                 fprintf(stderr, "s2_loader: bridge_xfer cmd=%u a0=0x%x a1=0x%x fail %d (rsp magic=0x%x cmd=%u st=0x%x len=%u)\n",
                         cmd, a0, a1, fail, rsp.magic, rsp.cmd, rsp.status, rsp.len);
-                if (fail == FPVS_FAIL_DATA) g_bridge_stale_ms = FPVS_DATA_GIVE_UP_MS;
-                else if (fail == FPVS_FAIL_ANSWER) g_bridge_stale_ms = 1;
+                if (fail == FPVS_FAIL_DATA) {
+                    S2_FUZZ_HIT(xfer_fail_data);
+                    g_bridge_stale_ms = FPVS_DATA_GIVE_UP_MS;
+                } else if (fail == FPVS_FAIL_ANSWER) {
+                    S2_FUZZ_HIT(xfer_fail_answer);
+                    g_bridge_stale_ms = 1;
+                }
                 if (!fpvs_cmd_again(cmd, a0, fail)) return -1;
             }
         }
@@ -767,6 +814,7 @@ int s2_bridge_tune_5g(uint32_t freq_mhz, uint32_t bw_code, s2_rx_stats *out, int
         uint32_t ipc_tbl[2 + 25 * 5];
         if (s2_bridge_read_shm((uint32_t)TG_S2DSP_IPC_TABLE_BASE, ipc_tbl, sizeof ipc_tbl, 1000) == 0 &&
             ipc_tbl[0] == 0xdeadbeefu) {
+            S2_FUZZ_HIT(tune_ipc_diag);
             static const uint32_t k_chs[11] = { 0u, 1u, 10u, 11u, 12u, 13u, 14u, 15u, 16u, 19u, 20u };
             fprintf(stderr, "s2_loader: tune_5g diag ipc:");
             for (size_t i = 0; i < sizeof k_chs / sizeof *k_chs; i++) {
@@ -811,6 +859,7 @@ static void dsp_ref_save(uint8_t **dst, size_t *dst_len, const uint8_t *src, siz
 
 static void verify_dsp_shm(uint32_t addr, const uint8_t *ref, size_t len, const char *what) {
     if (!ref || len == 0u) return;
+    S2_FUZZ_HIT(dsp_verify);
     uint8_t got[4096];
     size_t diff = 0u, first = len;
     uint32_t first_got = 0u, first_want = 0u;
@@ -845,11 +894,12 @@ static void verify_dsp_shm(uint32_t addr, const uint8_t *ref, size_t len, const 
 void s2_dsp_image_report(void) {
     static const char *const st[] = { "stock", "armed", "running", "FAILED" };
     uint32_t w[16], w2[16], flag = 0u, dsp_pll = 0u, dsp_sel = 0u, dsp_div = 0u;
+    S2_FUZZ_HIT(dsp_report);
     if (s2_bridge_dsp_status(w, 1000) != 0) { printf("dsp: no status\n"); return; }
     const uint32_t state = w[0] & 3u, failed_starts = (w[0] >> 8) & 0xffu;
     if (state == 0u) return;
     usleep(20000);
-    (void)s2_bridge_dsp_status(w2, 1000);
+    const int again = s2_bridge_dsp_status(w2, 1000) == 0;
     (void)s2_bridge_read_shm((uint32_t)TG_S2DSP_L1C_ASSERT_FLAG_SHM, &flag, 4u, 1000);
     const int pmu_ok =
         s2_bridge_read_shm((uint32_t)TG_S2DSP_DSP_PMU_BASE + 0x020u, &dsp_pll, 4u, 1000) == 0 &&
@@ -862,7 +912,7 @@ void s2_dsp_image_report(void) {
         printf(", pll=%08x(m=%u,lk=%u) div=%04x sel=%04x",
                dsp_pll, dsp_pll & 0xfffu, (dsp_pll >> 31) & 1u, dsp_div & 0xffffu, dsp_sel & 0xffffu);
     }
-    printf(", L1C %s (assert %08x)\n", w2[14] != w[14] && w2[15] != w[15] ? "runs" : "STOPPED", flag);
+    printf(", L1C %s (assert %08x)\n", !again ? "not read" : w2[14] != w[14] && w2[15] != w[15] ? "runs" : "STOPPED", flag);
     if (state == 3u || failed_starts > 0u) {
         printf("dsp: diag mb=%08x/%08x jobs=%u vec=%08x stall=%u c44b=%u\n",
                w[9], w[10], w[11], w[12], w[13], w[7]);
@@ -945,6 +995,7 @@ uint32_t s2_bridge_burst_sym0(const uint32_t *row, size_t words) {
 
 int s2_bridge_burst_check(void) {
     if (!g_burst_ref) return -1;
+    S2_FUZZ_HIT(burst_check);
     const size_t cells = g_burst_image_len, thin = cells + 4u * FPVOS_BURST_CELLS_ALL, all = thin + 4u * FPVOS_BURST_THIN_ALL;
     for (size_t off = 0u; off < all;) {
         uint8_t got[4096];
@@ -1116,15 +1167,18 @@ int s2_bridge_stream_duplex(uint32_t ant_select, uint32_t n_frames,
 static void slot_unfold(uint8_t slot[S2_FIQ_SLOT_BYTES], size_t wire) {
     if (wire == S2_FIQ_SLOT_BYTES) return;
     if (wire == S2_WIRE_WORDS) {
+        S2_FUZZ_HIT(unfold_words);
         memcpy(slot + S2_FIQ_TLM_OFF, slot + S2_WIRE_WORDS_TLM, S2_WIRE_TLM_BYTES);
         memcpy(slot + S2_FIQ_SLOT_BYTES - 4u, slot + S2_WIRE_WORDS - 4u, 4u);
         return;
     }
     if (wire == FPVOS_BURST_SLOT) {
+        S2_FUZZ_HIT(unfold_burst);
         memcpy(slot + S2_FIQ_TLM_OFF, slot + FPVOS_BURST_SLOT_TLM, S2_WIRE_TLM_BYTES);
         memcpy(slot + S2_FIQ_SLOT_BYTES - 4u, slot + FPVOS_BURST_SLOT - 4u, 4u);
         return;
     }
+    S2_FUZZ_HIT(unfold_shift);
     memcpy(slot + S2_FIQ_TLM_OFF, slot + S2_FIQ_TLM_OFF - wire, S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
 }
 
@@ -1161,6 +1215,7 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
 
     size_t slot_fill = 0u;
     uint32_t got_frames = 0u;
+    if (ok && cmd == FPVS_CMD_STREAM_DUPLEX) S2_FUZZ_HIT(stream_duplex);
     if (ok) {
         /* Queued 32 KiB async URBs with dedicated staging buffers so ZLPs never scramble order. The chip
          * itself holds only ~4 ms: 32 of them (1 MB, 16 ms) cover the times this thread runs late. */
@@ -1200,7 +1255,7 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
         uint64_t drain_until = 0;
         while (ok && !aborted && (continuous || got_frames < n_frames) && inflight > 0) {
             if (pull && !draining && mono_us() - last_in_us > 1500000u) { ok = 0; break; }
-            if (stop && *stop) {
+            if (stopped(stop)) {
                 if (!pull) { aborted = 1; break; }
                 if (!draining) { draining = 1; drain_until = mono_us() + 200000u; }
                 if (end_sent && out_inflight == 0) { aborted = 1; break; }
@@ -1294,13 +1349,14 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
                         slot_unfold(slot_buf, wire);
                         slot_fill = 0u;
                         got_frames++;
+                        S2_FUZZ_HIT(stream_slots);
                         if (cb(slot_buf, ctx) != 0) {
                             aborted = 1;
                             break;
                         }
                     }
                 }
-                if (!aborted && (continuous || got_frames < n_frames) && !(stop && *stop)) {
+                if (!aborted && (continuous || got_frames < n_frames) && !stopped(stop)) {
                     u->actual_length = 0;
                     u->status = 0;
                     if (ioctl(fd, USBDEVFS_SUBMITURB, u) < 0) { ok = 0; break; }
@@ -1477,7 +1533,8 @@ static int tx_pwr_rpc(uint32_t op, const uint32_t *args, size_t nwords,
                             args, nwords * 4u, &tmp, sizeof tmp, &got, &st, timeout_ms);
     if (out && got == sizeof tmp) *out = tmp;
     if (rc < 0 || got != sizeof tmp) return -1;
-    return (st == FPVOS_L1C_OK) ? 0 : -(int)st;
+    if (st == FPVOS_L1C_OK) return 0;
+    return st <= 0x7fffffffu ? -(int)st : -1; /* a larger one is no code of the L1C, and its negative no error */
 }
 
 int s2_bridge_tx_pwr_query(struct fpvos_l1c_tx_tlm *out, int timeout_ms) {

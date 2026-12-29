@@ -69,8 +69,10 @@ static inline int fpvos_air_level(int power) {
  * `other`. */
 static inline int fpvos_air_parse(const char *s, int other) {
     while (*s && (*s < '0' || *s > '9')) s++;
-    const int i = fpvos_air_level(atoi(s));
-    if (i < 0 || atoi(s) != k_fpvos_air[i].mw) return other;
+    int mw = 0;
+    while (*s >= '0' && *s <= '9' && mw < 100000) mw = mw * 10 + (*s++ - '0'); /* (atoi() is undefined for a number too long for an int) */
+    const int i = fpvos_air_level(mw);
+    if (i < 0 || mw != k_fpvos_air[i].mw) return other;
     return k_fpvos_air[i].mw + (i > 0);
 }
 
