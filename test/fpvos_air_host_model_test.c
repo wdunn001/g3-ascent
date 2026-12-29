@@ -1,39 +1,15 @@
 /*
- * fpvos_air_host_model_test.c — model detection and full-power threshold (header oracle).
+ * fpvos_air_host_model_test.c — model detection and full-power threshold.
+ *
+ * Caps come from docs/architecture.md; string matching precedence and unknown-name behavior are pinned from current code.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
-#include <string.h>
 
 #include "fpvos_air.h"
-
-/* kestrel-air model_max_dbm (2026-12-26), from docs/ascent-lite.md and fpvos_air.h comments */
-static int ref_max_dbm(const char *model, int *gt_out) {
-    const int gt = strstr(model, "GT Pro") != NULL;
-    int can;
-    if (gt)
-        can = 34;
-    else if (strstr(model, "P1 Air"))
-        can = 23;
-    else if (strstr(model, "Draco"))
-        can = 28;
-    else if (strstr(model, "Ascent Lite+"))
-        can = 26;
-    else if (strstr(model, "Ascent Lite"))
-        can = 19;
-    else
-        can = 0;
-    *gt_out = gt;
-    return can;
-}
-
-static float ref_full_threshold_dbm(int can) {
-    if (can > 0 && can <= 20) return (float)can - 3.0f;
-    return 20.0f;
-}
 
 static void test_can_strings(void) {
     static const struct {
@@ -59,25 +35,29 @@ static void test_can_strings(void) {
     };
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) {
         int gt = -1, can = fpvos_air_can(k[i].model, &gt);
-        int rg, rc = ref_max_dbm(k[i].model, &rg);
         assert(can == k[i].can && gt == k[i].gt);
-        assert(can == rc && gt == rg);
     }
 }
 
 static void test_full_power_gate(void) {
-    ar8030_air_report r = { .low_power = 0, .dbm = 0.0f };
-    static const char *const models[] = {
-        "Ascent Lite", "BETAFPV P1 Air", "Ascent Lite+", "HGLRC Draco A2 Pro Air", "Ascent GT Pro 4W",
+    ar8030_air_report r = { .low_power = 0 };
+    static const struct {
+        const char *model;
+        float threshold;
+    } models[] = {
+        { "Ascent Lite", 16.0f },
+        { "BETAFPV P1 Air", 20.0f },
+        { "Ascent Lite+", 20.0f },
+        { "HGLRC Draco A2 Pro Air", 20.0f },
+        { "Ascent GT Pro 4W", 20.0f },
     };
     for (size_t i = 0; i < sizeof models / sizeof models[0]; i++) {
-        int gt, can = fpvos_air_can(models[i], &gt);
-        const float thr = ref_full_threshold_dbm(can);
-        (void)gt;
-        snprintf(r.model, sizeof r.model, "%s", models[i]);
-        r.dbm = thr - 0.1f;
+        snprintf(r.model, sizeof r.model, "%s", models[i].model);
+        r.dbm = models[i].threshold - 0.1f;
         assert(!fpvos_air_full(&r));
-        r.dbm = thr + 0.05f;
+        r.dbm = models[i].threshold;
+        assert(!fpvos_air_full(&r));
+        r.dbm = models[i].threshold + 0.05f;
         assert(fpvos_air_full(&r));
         r.low_power = 1;
         assert(!fpvos_air_full(&r));

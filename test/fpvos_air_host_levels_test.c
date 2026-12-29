@@ -1,5 +1,7 @@
 /*
- * fpvos_air_host_levels_test.c — power level table, menu parse/offer/chosen (oracle from mW/dBm table).
+ * fpvos_air_host_levels_test.c — power level table, menu parse/offer/chosen.
+ *
+ * Uses explicit menu expectations from docs/architecture.md and pins current behavior where docs do not specify it.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -11,50 +13,10 @@
 
 #include "fpvos_air.h"
 
-enum { REF_ALL, REF_FINE, REF_PWR400, REF_GT };
-
-/* Same discrete levels as kestrel-air power_levels.h / header comment (mW, dBm, tier). */
-static const struct { int mw, dbm, tier; } k_ref_level[] = {
-    { 25, 13, REF_ALL },    { 100, 19, REF_ALL },   { 150, 21, REF_FINE },  { 200, 22, REF_ALL },
-    { 316, 24, REF_FINE },  { 400, 25, REF_PWR400 }, { 500, 26, REF_ALL },   { 1000, 29, REF_GT },
-    { 2000, 32, REF_GT },   { 4000, 35, REF_GT },
+static const struct { int mw, dbm; } k_ref_level[] = {
+    { 25, 13 }, { 100, 19 }, { 150, 21 }, { 200, 22 }, { 316, 24 }, { 400, 25 }, { 500, 26 }, { 1000, 29 }, { 2000, 32 }, { 4000, 35 },
 };
 #define REF_LEVELS ((int)(sizeof k_ref_level / sizeof k_ref_level[0]))
-
-static int ref_offer_cap_mw(const char *model) {
-    int gt = strstr(model, "GT Pro") != NULL;
-    int can = gt ? 34
-                 : strstr(model, "P1 Air") ? 23
-                 : strstr(model, "Draco") ? 28
-                 : strstr(model, "Ascent Lite+") ? 26
-                 : strstr(model, "Ascent Lite")   ? 19
-                                                    : 0;
-    const int known = can != 0 || strstr(model, "Nexus X5") != NULL;
-    if (can == 19) return 100;
-    if (can == 23 || !known) return 200;
-    if (gt) return 4000;
-    return 500;
-}
-
-static int ref_known_model(const char *model) {
-    const int can =
-        strstr(model, "GT Pro") ? 34 : strstr(model, "P1 Air") ? 23 : strstr(model, "Draco") ? 28
-        : strstr(model, "Ascent Lite+") ? 26 : strstr(model, "Ascent Lite") ? 19 : 0;
-    return can != 0 || strstr(model, "Nexus X5") != NULL;
-}
-
-static int ref_offer(const char *model, int fine, int pwr400, fpvos_air_choice *out) {
-    const int cap = ref_offer_cap_mw(model);
-    const int known = ref_known_model(model);
-    int n = 0;
-    for (int i = 0; i < REF_LEVELS && k_ref_level[i].mw <= cap; i++) {
-        const int tier = k_ref_level[i].tier, mw = k_ref_level[i].mw;
-        if ((tier == REF_FINE || (mw == 200 && known)) && !fine) continue;
-        if ((tier == REF_PWR400 && !pwr400) || (tier == REF_GT && !fine)) continue;
-        out[n++] = (fpvos_air_choice){ mw + (i > 0), mw };
-    }
-    return n;
-}
 
 static void test_level_index(void) {
     for (int i = 0; i < REF_LEVELS; i++) {
@@ -81,6 +43,8 @@ static void test_parse_menu(void) {
     assert(fpvos_air_parse("", other) == other);
     assert(fpvos_air_parse("Up to 101 mW", other) == other);
     assert(fpvos_air_parse("Up to 4 W", other) == other);
+    assert(fpvos_air_parse("Up to 5000 mW", other) == other);
+    assert(fpvos_air_parse("-25 mW", other) == 25); /* pin current parser behavior: it skips punctuation before digits */
     assert(fpvos_air_parse("no digits", other) == other);
     assert(fpvos_air_parse("00025 mW", other) == 25);
 }
@@ -89,18 +53,29 @@ static void test_offer_matrix(void) {
     static const struct {
         const char *model;
         int fine, pwr400;
+        const char *expect;
     } models[] = {
-        { "", 0, 0 }, { "", 1, 1 }, { "BETAFPV P1 Air", 0, 0 }, { "BETAFPV P1 Air", 1, 0 },
-        { "Ascent Lite", 0, 0 }, { "Ascent Lite", 1, 0 }, { "Ascent Lite+", 0, 0 }, { "Ascent Lite+", 1, 1 },
-        { "Ascent GT Pro 4W", 0, 0 }, { "Ascent GT Pro 4W", 1, 1 }, { "Ascent Nexus X5", 1, 0 },
-        { "HGLRC Draco A2 Pro Air", 1, 1 }, { "Walksnail new", 1, 0 },
+        { "", 0, 0, "25=25 101=100 201=200 " },
+        { "", 1, 1, "25=25 101=100 151=150 201=200 " },
+        { "BETAFPV P1 Air", 0, 0, "25=25 101=100 " },
+        { "BETAFPV P1 Air", 1, 0, "25=25 101=100 151=150 201=200 " },
+        { "Ascent Lite", 0, 0, "25=25 101=100 " },
+        { "Ascent Lite", 1, 0, "25=25 101=100 " },
+        { "Ascent Lite+", 0, 0, "25=25 101=100 501=500 " },
+        { "Ascent Lite+", 1, 1, "25=25 101=100 151=150 201=200 317=316 401=400 501=500 " },
+        { "Ascent GT Pro 4W", 0, 0, "25=25 101=100 501=500 " },
+        { "Ascent GT Pro 4W", 1, 1, "25=25 101=100 151=150 201=200 317=316 401=400 501=500 1001=1000 2001=2000 4001=4000 " },
+        { "Ascent Nexus X5", 1, 0, "25=25 101=100 151=150 201=200 317=316 501=500 " },
+        { "HGLRC Draco A2 Pro Air", 1, 1, "25=25 101=100 151=150 201=200 317=316 401=400 501=500 " },
+        { "Walksnail new", 1, 0, "25=25 101=100 151=150 201=200 " },
     };
-    fpvos_air_choice got[FPVOS_AIR_LEVELS], want[FPVOS_AIR_LEVELS];
+    fpvos_air_choice got[FPVOS_AIR_LEVELS];
     for (size_t m = 0; m < sizeof models / sizeof models[0]; m++) {
+        char text[200];
+        int at = 0;
         const int ng = fpvos_air_offer(models[m].model, models[m].fine, models[m].pwr400, got);
-        const int nw = ref_offer(models[m].model, models[m].fine, models[m].pwr400, want);
-        assert(ng == nw);
-        assert(!memcmp(got, want, (size_t)ng * sizeof got[0]));
+        for (int j = 0; j < ng; j++) at += snprintf(text + at, sizeof text - (size_t)at, "%d=%d ", got[j].power, got[j].mw);
+        assert(!strcmp(text, models[m].expect));
         for (int j = 0; j < ng; j++) {
             assert(fpvos_air_chosen(got, ng, got[j].power) == j);
             if (j > 0) assert(fpvos_air_chosen(got, ng, got[j].power - 1) == j - 1);
@@ -111,6 +86,7 @@ static void test_offer_matrix(void) {
             assert(fpvos_air_chosen(got, ng, got[ng - 1].power + 10000) == ng - 1);
         }
     }
+    assert(fpvos_air_chosen(NULL, 0, 200) == -1);
 }
 
 static void test_note_roundtrip(void) {
@@ -172,6 +148,9 @@ static void test_due_timing(void) {
     tries = 1;
     last = UINT64_MAX - every / 2u;
     assert(fpvos_air_due(&tries, &last, every / 2u));
+    tries = 1;
+    last = UINT64_MAX - 10u;
+    assert(!fpvos_air_due(&tries, &last, 5u));
 }
 
 int main(void) {

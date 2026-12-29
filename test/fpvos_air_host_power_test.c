@@ -110,16 +110,16 @@ static void test_hot_low_setting(void) {
     int say, value;
     r.count = 2u;
     uint64_t now = 50u * US;
-    assert(run(&a, off, &r, 1, now, &say, &value) >= 0);
+    assert(run(&a, off, &r, 1, now, &say, &value) == FPVOS_AIR_ASK_POWER);
     assert(say == FPVOS_AIR_SAY_HOT && value == 90);
     r.count = 3u;
     now += US;
-    assert(run(&a, off, &r, 1, now, &say, &value) >= 0);
+    assert(run(&a, off, &r, 1, now, &say, &value) == FPVOS_AIR_ASK_POWER);
     assert(say == FPVOS_AIR_SAY_NONE); /* already told HOT */
     r.temp_c = FPVOS_AIR_HOT_C - 1;
     r.count = 4u;
     now += US;
-    assert(run(&a, off, &r, 1, now, &say, &value) >= 0);
+    assert(run(&a, off, &r, 1, now, &say, &value) == FPVOS_AIR_ASK_POWER);
     assert(say == FPVOS_AIR_SAY_NONE);
 }
 
@@ -156,7 +156,7 @@ static void test_no_temp_skips_warm(void) {
     fpvos_air a;
     memset(&a, 0, sizeof a);
     ar8030_air_report r = {
-        .count = 1u, .temp_c = AR8030_NO_TEMP, .low_power = 1, .low_setting = 1, .power = 200,
+        .count = 1u, .temp_c = AR8030_NO_TEMP, .low_power = 1, .low_setting = 1, .power = 200, .camera_off = 1,
     };
     const fpvos_air_want on = { 200, 1 };
     int say, value;
@@ -166,6 +166,12 @@ static void test_no_temp_skips_warm(void) {
     r.count = 3u;
     run(&a, on, &r, 1, 2u * US, &say, &value);
     assert(say == FPVOS_AIR_SAY_NONE);
+    assert(say != FPVOS_AIR_SAY_CAMERA);
+    assert(!a.camera);
+    r.temp_c = 95;
+    r.count = 4u;
+    run(&a, on, &r, 1, 3u * US, &say, &value);
+    assert(say == FPVOS_AIR_SAY_CAMERA);
 }
 
 static void test_full_say_suppressed(void) {
@@ -178,7 +184,7 @@ static void test_full_say_suppressed(void) {
     const fpvos_air_want on = { FPVOS_AIR_LEAST_MW, 0 };
     int say, value;
     r.count = 2u;
-    assert(run(&a, on, &r, 1, US, &say, &value) >= 0);
+    assert(run(&a, on, &r, 1, US, &say, &value) == 0);
     assert(say == FPVOS_AIR_SAY_NONE); /* first full at <= LEAST_MW */
     r.power = 200;
     r.count = 3u;
@@ -195,6 +201,119 @@ static void test_full_say_suppressed(void) {
     assert(say == FPVOS_AIR_SAY_NONE); /* FULL at <= LEAST_MW stays suppressed after LOW */
 }
 
+static void test_low_power_unknown_reports_only_asks(void) {
+    fpvos_air a;
+    memset(&a, 0, sizeof a);
+    ar8030_air_report r = {
+        .count = 1u, .temp_c = 50, .low_power = -1, .low_setting = 0, .power = 25,
+    };
+    const fpvos_air_want want = { 200, 1 };
+    int say = -1, value = -1;
+    r.count = 2u;
+    assert(run(&a, want, &r, 1, US, &say, &value) == (FPVOS_AIR_ASK_POWER | FPVOS_AIR_ASK_LOW));
+    assert(say == FPVOS_AIR_SAY_NONE && value == 0);
+}
+
+static void test_low_ask_cap(void) {
+    fpvos_air a;
+    memset(&a, 0, sizeof a);
+    ar8030_air_report r = {
+        .count = 1u, .temp_c = 50, .low_power = 1, .low_setting = 0, .power = 200,
+    };
+    const fpvos_air_want want = { 200, 1 };
+    int say, value, asks = 0;
+    uint64_t now = US;
+    for (int i = 0; i < 12; i++) {
+        r.count += (uint64_t)(i > 0);
+        const int ask = run(&a, want, &r, 1, now, &say, &value);
+        asks += ask == FPVOS_AIR_ASK_LOW;
+        assert(!(ask & ~FPVOS_AIR_ASK_LOW));
+        now += US / 2u;
+    }
+    assert(asks == (int)FPVOS_AIR_TRIES);
+    now += US;
+    r.count++;
+    assert(run(&a, want, &r, 1, now, &say, &value) == 0);
+}
+
+static void test_tries_reset_on_want_change(void) {
+    fpvos_air a;
+    memset(&a, 0, sizeof a);
+    ar8030_air_report r = {
+        .count = 1u, .temp_c = 50, .low_power = 1, .low_setting = 1, .power = 25,
+    };
+    const fpvos_air_want w200 = { 200, 1 }, w100 = { 100, 1 }, w100_low0 = { 100, 0 };
+    int say, value;
+    r.count = 2u;
+    assert(run(&a, w200, &r, 1, US, &say, &value) == FPVOS_AIR_ASK_POWER);
+    r.count = 3u;
+    assert(run(&a, w200, &r, 1, US + 1u, &say, &value) == 0);
+    r.count = 4u;
+    assert(run(&a, w100, &r, 1, US + 2u, &say, &value) == FPVOS_AIR_ASK_POWER);
+
+    r.power = 100;
+    r.low_setting = 0;
+    r.count = 5u;
+    assert(run(&a, w100, &r, 1, 2u * US, &say, &value) == FPVOS_AIR_ASK_LOW);
+    r.count = 6u;
+    assert(run(&a, w100, &r, 1, 2u * US + 1u, &say, &value) == 0);
+    r.count = 7u;
+    assert(run(&a, w100_low0, &r, 1, 2u * US + 2u, &say, &value) == 0);
+    r.count = 8u;
+    assert(run(&a, w100, &r, 1, 2u * US + 3u, &say, &value) == FPVOS_AIR_ASK_LOW);
+}
+
+static void test_hot_and_cool_edges(void) {
+    fpvos_air a;
+    memset(&a, 0, sizeof a);
+    ar8030_air_report r = {
+        .count = 1u, .temp_c = FPVOS_AIR_HOT_C - 1, .low_power = 1, .low_setting = 0, .power = 25,
+    };
+    const fpvos_air_want off = { 200, 0 };
+    int say, value;
+    uint64_t now = 40u * US;
+
+    r.count = 2u;
+    assert(run(&a, off, &r, 1, now, &say, &value) == FPVOS_AIR_ASK_POWER);
+    assert(say == FPVOS_AIR_SAY_NONE);
+    r.temp_c = FPVOS_AIR_HOT_C;
+    r.count = 3u;
+    now += US;
+    assert(run(&a, off, &r, 1, now, &say, &value) == FPVOS_AIR_ASK_POWER);
+    assert(say == FPVOS_AIR_SAY_HOT && value == FPVOS_AIR_HOT_C);
+
+    memset(&a, 0, sizeof a);
+    r = (ar8030_air_report){ .count = 1u, .temp_c = FPVOS_AIR_WARM_C, .low_power = 1, .low_setting = 1, .power = 200 };
+    const fpvos_air_want on = { 200, 1 };
+    now = 80u * US;
+    r.count = 2u;
+    assert(run(&a, on, &r, 1, now, &say, &value) == 0);
+    assert(say == FPVOS_AIR_SAY_LOW);
+    r.count = 3u;
+    now += US;
+    assert(run(&a, on, &r, 1, now, &say, &value) == 0);
+    assert(say == FPVOS_AIR_SAY_WARM);
+    r.temp_c = FPVOS_AIR_COOL_C;
+    r.count = 4u;
+    now += US;
+    assert(run(&a, on, &r, 1, now, &say, &value) == 0);
+    assert(say == FPVOS_AIR_SAY_NONE);
+    r.temp_c = FPVOS_AIR_WARM_C + 1;
+    r.count = 5u;
+    now += US;
+    assert(run(&a, on, &r, 1, now, &say, &value) == 0);
+    assert(say == FPVOS_AIR_SAY_NONE);
+    r.temp_c = FPVOS_AIR_COOL_C - 1;
+    r.count = 6u;
+    now += US;
+    assert(run(&a, on, &r, 1, now, &say, &value) == 0);
+    r.temp_c = FPVOS_AIR_WARM_C + 1;
+    r.count = 7u;
+    now += US;
+    assert(run(&a, on, &r, 1, now, &say, &value) == 0);
+    assert(say == FPVOS_AIR_SAY_WARM);
+}
+
 int main(void) {
     test_unlinked_clears();
     test_stale_before_heard();
@@ -205,6 +324,10 @@ int main(void) {
     test_warm_thresholds();
     test_no_temp_skips_warm();
     test_full_say_suppressed();
+    test_low_power_unknown_reports_only_asks();
+    test_low_ask_cap();
+    test_tries_reset_on_want_change();
+    test_hot_and_cool_edges();
     puts("fpvos_air_host_power_test: OK");
     return 0;
 }
