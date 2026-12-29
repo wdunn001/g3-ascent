@@ -31,6 +31,7 @@ static int parse_hex4(const char *s, uint8_t out[4]) {
         hex[n] = c;
     }
     if (n != 8) return -1;
+    if (!(s[n] == '\0' || s[n] == '\n' || s[n] == '\r')) return -1;
     hex[8] = '\0';
     unsigned long v = strtoul(hex, NULL, 16);
     out[0] = (uint8_t)((v >> 24) & 0xffu);
@@ -134,13 +135,14 @@ static void enter_connected(open8030_dev_fsm *fsm, uint8_t slot) {
 void open8030_dev_on_mac(open8030_dev_fsm *fsm, const open8030_mac_packet *pkt, uint64_t now_us) {
     if (!fsm || !pkt) return;
     fsm->rx_mac_pkts++;
-    fsm->last_rx_us = now_us;
 
     if (!pkt->outband || pkt->outband_len == 0u) return;
 
     open8030_ap_full_ctrl full;
     if (open8030_parse_ap_full(pkt->outband, pkt->outband_len, &full) == 0) {
+        int from_peer = !fsm->have_peer || memcmp(full.peer_id, fsm->peer_id, 4u) == 0;
         fsm->rx_beacons++;
+        if (from_peer) fsm->last_rx_us = now_us;
         if (full.rx_channel < OPEN8030_CHANNEL_COUNT) {
             fsm->channel = full.rx_channel;
         }
@@ -160,7 +162,7 @@ void open8030_dev_on_mac(open8030_dev_fsm *fsm, const open8030_mac_packet *pkt, 
             }
         }
         /* Check if AP has assigned an active slot for us once paired */
-        if (fsm->have_peer && memcmp(full.peer_id, fsm->peer_id, 4u) == 0) {
+        if (fsm->have_peer && from_peer) {
             if (full.slot_bitmap != 0u) {
                 uint8_t slot = 0u;
                 for (uint8_t s = 0u; s < 8u; s++) {
@@ -175,6 +177,7 @@ void open8030_dev_on_mac(open8030_dev_fsm *fsm, const open8030_mac_packet *pkt, 
     open8030_ap_compact_ctrl cmp;
     if (open8030_parse_ap_compact(pkt->outband, pkt->outband_len, &cmp) == 0) {
         fsm->rx_beacons++;
+        fsm->last_rx_us = now_us;
         if (fsm->have_peer && cmp.state >= 2u) {
             uint8_t slot = (fsm->assigned_slot < 8u) ? fsm->assigned_slot : 0u;
             enter_connected(fsm, slot);
@@ -331,6 +334,9 @@ int open8030_dev_load_pair(open8030_dev_fsm *fsm, const char *path) {
     FILE *f = fopen(path, "r");
     if (!f) return -2;
     char line[128];
+    uint8_t local_id[4];
+    uint8_t channel = fsm->channel;
+    memcpy(local_id, fsm->local_id, 4u);
     int have_p = 0;
     int peer_ok = 0;
     int saw_peer = 0;
@@ -338,7 +344,7 @@ int open8030_dev_load_pair(open8030_dev_fsm *fsm, const char *path) {
     uint8_t pid[4] = { 0 };
     while (fgets(line, sizeof line, f)) {
         if (!strncmp(line, "local_id=", 9)) {
-            local_ok = (parse_hex4(line + 9, fsm->local_id) == 0);
+            local_ok = (parse_hex4(line + 9, local_id) == 0);
         } else if (!strncmp(line, "peer_id=", 8)) {
             saw_peer = 1;
             peer_ok = (parse_hex4(line + 8, pid) == 0);
@@ -346,11 +352,13 @@ int open8030_dev_load_pair(open8030_dev_fsm *fsm, const char *path) {
             have_p = atoi(line + 10) != 0;
         } else if (!strncmp(line, "channel=", 8)) {
             int ch = atoi(line + 8);
-            if (ch >= 0 && ch < (int)OPEN8030_CHANNEL_COUNT) fsm->channel = (uint8_t)ch;
+            if (ch >= 0 && ch < (int)OPEN8030_CHANNEL_COUNT) channel = (uint8_t)ch;
         }
     }
     fclose(f);
     if (!local_ok || (saw_peer && !peer_ok) || (have_p && !peer_ok)) return -3;
+    memcpy(fsm->local_id, local_id, 4u);
+    fsm->channel = channel;
     if (have_p) open8030_dev_set_peer(fsm, pid);
     return 0;
 }

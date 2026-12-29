@@ -62,9 +62,17 @@ static void test_beacon_tail_state_transitions(void) {
     assert(fsm.state == OPEN8030_DEV_ACQUIRING);
     assert(fsm.want_pairing == 0);
 
+    open8030_dev_state st_before = fsm.state;
+    uint64_t beacons_before = fsm.rx_beacons;
+    uint64_t last_rx_before = fsm.last_rx_us;
+    int want_pairing_before = fsm.want_pairing;
     open8030_dev_on_beacon_tail(NULL, tail, sizeof tail, 0u);
     open8030_dev_on_beacon_tail(&fsm, NULL, sizeof tail, 0u);
     open8030_dev_on_beacon_tail(&fsm, tail, 19u, 0u);
+    assert(fsm.state == st_before);
+    assert(fsm.rx_beacons == beacons_before);
+    assert(fsm.last_rx_us == last_rx_before);
+    assert(fsm.want_pairing == want_pairing_before);
 }
 
 static open8030_mac_packet mac_pkt(uint8_t *ob, size_t ob_len) {
@@ -172,12 +180,21 @@ static void test_on_mac_peer_mismatch_and_compact(void) {
     assert(fsm.rx_beacons == beacons0);
     assert(fsm.state == OPEN8030_DEV_SCANNING);
 
+    uint64_t rx_mac_before = fsm.rx_mac_pkts;
+    uint64_t rx_beacons_before = fsm.rx_beacons;
+    uint64_t last_rx_before = fsm.last_rx_us;
     open8030_dev_on_mac(&fsm, NULL, 0u);
+    assert(fsm.rx_mac_pkts == rx_mac_before);
+    assert(fsm.rx_beacons == rx_beacons_before);
+    assert(fsm.last_rx_us == last_rx_before);
     open8030_mac_packet empty = { 0 };
     open8030_dev_on_mac(&fsm, &empty, 5000u);
+    assert(fsm.rx_mac_pkts == rx_mac_before + 1u);
+    assert(fsm.rx_beacons == rx_beacons_before);
+    assert(fsm.last_rx_us == last_rx_before);
 }
 
-static void test_tick_any_mac_refreshes_link(void) {
+static void test_tick_invalid_mac_does_not_refresh_link(void) {
     open8030_dev_fsm fsm;
     uint8_t garbage[6];
     open8030_dev_init(&fsm, k_local, 3u, 0);
@@ -191,9 +208,10 @@ static void test_tick_any_mac_refreshes_link(void) {
     open8030_mac_packet dl = mac_pkt(garbage, sizeof garbage);
     const uint64_t refresh_us = fsm.last_rx_us + 2000000ull;
     open8030_dev_on_mac(&fsm, &dl, refresh_us);
-    /* Pinned current behaviour: any MAC packet refreshes last_rx (not only AP control). */
-    open8030_dev_tick(&fsm, refresh_us + 1000000ull);
-    assert(fsm.state == OPEN8030_DEV_CONNECTED);
+    assert(fsm.last_rx_us == 1000000ull);
+    open8030_dev_tick(&fsm, refresh_us);
+    assert(fsm.state == OPEN8030_DEV_ACQUIRING);
+    assert(fsm.assigned_slot == OPEN8030_SLOT_UNASSIGNED);
 }
 
 static void test_tick_link_timeout(void) {
@@ -242,7 +260,7 @@ int main(void) {
     test_beacon_tail_state_transitions();
     test_on_mac_full_pair_connect();
     test_on_mac_peer_mismatch_and_compact();
-    test_tick_any_mac_refreshes_link();
+    test_tick_invalid_mac_does_not_refresh_link();
     test_tick_link_timeout();
     test_state_names();
     printf("open8030_dev_fsm_test: MAC/beacon/tick transitions OK\n");

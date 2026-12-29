@@ -51,6 +51,31 @@ static void test_parse_ap_ext_truncation_each_bit(void) {
     }
 }
 
+static void test_parse_ap_ext_tlv_length_overrun(void) {
+    uint8_t buf[32];
+    open8030_ap_ext ext;
+
+    memset(buf, 0, sizeof buf);
+    o8030_wr_le32(buf, 0x01u);
+    buf[4] = 3u;
+    assert(open8030_parse_ap_ext(buf, 6u, 0u, &ext) == -3);
+
+    memset(buf, 0, sizeof buf);
+    o8030_wr_le32(buf, 0x02u);
+    buf[4] = 4u;
+    assert(open8030_parse_ap_ext(buf, 7u, 0u, &ext) == -3);
+
+    memset(buf, 0, sizeof buf);
+    o8030_wr_le32(buf, 0x04u);
+    buf[4] = 2u; /* needs 8 bytes for peers */
+    assert(open8030_parse_ap_ext(buf, 10u, 0u, &ext) == -3);
+
+    memset(buf, 0, sizeof buf);
+    o8030_wr_le32(buf, 0x08u);
+    buf[4] = 5u;
+    assert(open8030_parse_ap_ext(buf, 8u, 0u, &ext) == -3);
+}
+
 static void test_parse_ap_ext_tlv1_tlv2(void) {
     uint8_t buf[32];
     open8030_ap_ext ext;
@@ -83,10 +108,9 @@ static void test_parse_ap_ext_peers_and_cap(void) {
     assert(ext.allowed_count == OPEN8030_DEV_MAX_PEERS);
     assert(memcmp(ext.allowed_peers[0], peers[0], 4u) == 0);
     assert(memcmp(ext.allowed_peers[7], peers[7], 4u) == 0);
-    /* Parser keeps the first OPEN8030_DEV_MAX_PEERS wire entries; peer 11 is not stored. */
+    /* Parser keeps only the first OPEN8030_DEV_MAX_PEERS wire entries. */
     assert(open8030_ap_ext_allows_peer(&ext, peers[7]));
-    const uint8_t dropped[4] = { 8u, 0xaau, 0x55u, (uint8_t)(0xff - 8) };
-    assert(!open8030_ap_ext_allows_peer(&ext, dropped));
+    assert(!open8030_ap_ext_allows_peer(&ext, peers[8]));
 }
 
 static void test_parse_ap_ext_ext3_trim(void) {
@@ -146,6 +170,7 @@ int main(void) {
     test_parse_ap_ext_bitmap_reserved();
     test_parse_ap_ext_empty_bitmap();
     test_parse_ap_ext_truncation_each_bit();
+    test_parse_ap_ext_tlv_length_overrun();
     test_parse_ap_ext_tlv1_tlv2();
     test_parse_ap_ext_peers_and_cap();
     test_parse_ap_ext_ext3_trim();

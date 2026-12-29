@@ -29,6 +29,7 @@ static void connect_fsm(open8030_dev_fsm *fsm) {
 
 static void test_queue_air_cmd(void) {
     open8030_dev_fsm fsm;
+    open8030_mac_packet pkt;
     connect_fsm(&fsm);
     static const uint8_t pay1[1] = { 0x55u };
     assert(open8030_dev_queue_air_cmd(NULL, AR8030_CMD_POWER, NULL, 0u) == -1);
@@ -39,21 +40,42 @@ static void test_queue_air_cmd(void) {
     }
     assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_KEYFRAME, NULL, 0u) == -2);
 
+    uint8_t max_payload[36];
+    uint8_t over_payload[37];
+    memset(max_payload, 0xee, sizeof max_payload);
+    memset(over_payload, 0xee, sizeof over_payload);
+    fsm.cmd_head = fsm.cmd_tail;
+    assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_POWER, max_payload, sizeof max_payload) == 0);
+    assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_POWER, over_payload, sizeof over_payload) == -3);
+
     uint8_t big[40];
     memset(big, 0xee, sizeof big);
     fsm.cmd_head = fsm.cmd_tail;
     assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_POWER, big, sizeof big) == -3);
 
-    fsm.cmd_head = 253u;
-    fsm.cmd_tail = 253u;
+    fsm.cmd_head = fsm.cmd_tail;
     fsm.tx_seq   = 250u;
-    fsm.cmd_seq  = 249u;
-    for (int r = 0; r < 12; r++) {
+    fsm.cmd_seq  = 254u;
+    for (int r = 0; r < 4; r++) {
         assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_KEYFRAME, NULL, 0u) == 0);
+    }
+    for (int r = 0; r < 4; r++) {
         uint8_t mac[144];
-        uint8_t seq_before = fsm.tx_seq;
         assert(open8030_dev_build_next_ul(&fsm, mac, sizeof mac, NULL) > 0);
-        assert(fsm.tx_seq == (uint8_t)(seq_before + 1u));
+        assert(open8030_mac_parse(mac, sizeof mac, &pkt) == 0);
+        assert(pkt.payload_count == 1u);
+        assert(pkt.payloads[0].data[3] == (uint8_t)(254u + (uint8_t)r));
+    }
+
+    fsm.cmd_head = 250u;
+    fsm.cmd_tail = 250u;
+    for (uint8_t i = 0u; i < OPEN8030_DEV_CMD_Q_LEN; i++) {
+        assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_KEYFRAME, NULL, 0u) == 0);
+    }
+    assert(open8030_dev_queue_air_cmd(&fsm, AR8030_CMD_KEYFRAME, NULL, 0u) == -2);
+    for (uint8_t i = 0u; i < OPEN8030_DEV_CMD_Q_LEN; i++) {
+        uint8_t mac[144];
+        assert(open8030_dev_build_next_ul(&fsm, mac, sizeof mac, NULL) > 0);
     }
     assert(fsm.cmd_head == fsm.cmd_tail);
 }
@@ -189,8 +211,11 @@ static void test_save_load_pair(void) {
     fprintf(f, "have_peer=1\n");
     fprintf(f, "channel=3\n");
     fclose(f);
-    open8030_dev_init(&loaded, z, 0u, 0);
+    open8030_dev_init(&loaded, k_local, 5u, 0);
+    open8030_dev_set_peer(&loaded, k_peer);
+    open8030_dev_fsm before = loaded;
     assert(open8030_dev_load_pair(&loaded, bad) == -3);
+    assert(memcmp(&loaded, &before, sizeof loaded) == 0);
 
     f = fopen(bad, "w");
     assert(f);
@@ -199,7 +224,11 @@ static void test_save_load_pair(void) {
     fprintf(f, "peer_id=aabbccdd\n");
     fprintf(f, "channel=3\n");
     fclose(f);
+    open8030_dev_init(&loaded, k_local, 5u, 0);
+    open8030_dev_set_peer(&loaded, k_peer);
+    before = loaded;
     assert(open8030_dev_load_pair(&loaded, bad) == -3);
+    assert(memcmp(&loaded, &before, sizeof loaded) == 0);
 
     f = fopen(bad, "w");
     assert(f);
@@ -208,7 +237,37 @@ static void test_save_load_pair(void) {
     fprintf(f, "peer_id=1234567\n");
     fprintf(f, "channel=3\n");
     fclose(f);
+    open8030_dev_init(&loaded, k_local, 5u, 0);
+    open8030_dev_set_peer(&loaded, k_peer);
+    before = loaded;
     assert(open8030_dev_load_pair(&loaded, bad) == -3);
+    assert(memcmp(&loaded, &before, sizeof loaded) == 0);
+
+    f = fopen(bad, "w");
+    assert(f);
+    fprintf(f, "local_id=01020304\n");
+    fprintf(f, "have_peer=1\n");
+    fprintf(f, "peer_id=aabbccddee\n");
+    fprintf(f, "channel=3\n");
+    fclose(f);
+    open8030_dev_init(&loaded, k_local, 5u, 0);
+    open8030_dev_set_peer(&loaded, k_peer);
+    before = loaded;
+    assert(open8030_dev_load_pair(&loaded, bad) == -3);
+    assert(memcmp(&loaded, &before, sizeof loaded) == 0);
+
+    f = fopen(bad, "w");
+    assert(f);
+    fprintf(f, "local_id=01020304zz\n");
+    fprintf(f, "have_peer=0\n");
+    fprintf(f, "peer_id=aabbccdd\n");
+    fprintf(f, "channel=3\n");
+    fclose(f);
+    open8030_dev_init(&loaded, k_local, 5u, 0);
+    open8030_dev_set_peer(&loaded, k_peer);
+    before = loaded;
+    assert(open8030_dev_load_pair(&loaded, bad) == -3);
+    assert(memcmp(&loaded, &before, sizeof loaded) == 0);
 }
 
 int main(void) {
