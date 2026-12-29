@@ -83,8 +83,7 @@ static void test_info_fragments_and_crc(void) {
     static const char body[] = "model=Frag\nrun=deadbeef\n";
     uint8_t frame[256];
     const size_t all = test_info_frame_build(frame, sizeof frame, body, sizeof body - 1u);
-    /* (a header split between two pushes is not found: the first piece here holds all 7 bytes of it) */
-    for (size_t chunk = 7u; chunk <= 37u; chunk += 5u) {
+    for (size_t chunk = 1u; chunk <= 37u; chunk += 3u) {
         ar8030_osd_init(&p);
         for (size_t at = 0u; at < all; at += chunk) {
             const size_t take = all - at < chunk ? all - at : chunk;
@@ -97,6 +96,26 @@ static void test_info_fragments_and_crc(void) {
     frame[20] ^= 1u;
     assert(ar8030_osd_push(&p, frame, all) == 0);
     assert(p.air.models == 0u); /* bad CRC ignored */
+}
+
+/* The air unit's radio fills its packets from a byte stream: the next message's header is cut anywhere, behind other bytes. */
+static void test_info_header_split(void) {
+    static const char body[] = "model=Split\n";
+    static const uint8_t junk[9] = { 0x11, 0xfe, 0x22, 0xfe, 0xa5, 0x33, 0x44, 0xfe, 0x00 };
+    uint8_t frame[128], first[sizeof junk + sizeof frame];
+    const size_t all = test_info_frame_build(frame, sizeof frame, body, sizeof body - 1u);
+    assert(all > 0u);
+    for (size_t before = 0u; before <= 9u; before += 9u) {
+        for (size_t cut = 1u; cut < all; cut++) {
+            ar8030_osd_parser p;
+            ar8030_osd_init(&p);
+            memcpy(first, junk, before);
+            memcpy(first + before, frame, cut);
+            assert(ar8030_osd_push(&p, first, before + cut) == 0);
+            assert(ar8030_osd_push(&p, frame + cut, all - cut) == 0);
+            assert(p.air.models == 1u && !strcmp(p.air.model, "Split"));
+        }
+    }
 }
 
 static void test_info_oversize_and_reset(void) {
@@ -142,6 +161,7 @@ int main(void) {
     test_info_unlisted_and_keys();
     test_info_strips_camlock();
     test_info_fragments_and_crc();
+    test_info_header_split();
     test_info_oversize_and_reset();
     test_info_model_bound();
     printf("ar8030_osd_info_test: OK\n");

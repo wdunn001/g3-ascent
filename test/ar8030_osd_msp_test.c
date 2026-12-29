@@ -176,6 +176,36 @@ static void test_msp_direction_in(void) {
     assert(p.screen.cell[0][0] == '!');
 }
 
+/* A type-2 message that goes on in the next packet: its piece of the screen is not lost, and its trailing bytes do not get into
+ * the screen's. One behind it in the same push still counts. */
+static void test_type2_split(void) {
+    uint8_t dp[64], msp[96], tel[2][96], wire[192];
+    size_t d = 0u;
+    dp[d++] = 0x35u;
+    dp[d++] = 0u;
+    dp[d++] = 0u;
+    d = dp_segment(dp, d, 3u, 4u, 0u, "SPLIT ACROSS PACKETS", 20u);
+    const size_t ml = test_msp_osd_pack(msp, dp, d), half = ml / 2u;
+    const size_t t0 = test_tel_type2(tel[0], msp, half), t1 = test_tel_type2(tel[1], msp + half, ml - half);
+    memcpy(wire, tel[0], t0);
+    memcpy(wire + t0, tel[1], t1);
+    for (size_t cut = 11u; cut < t0 + t1; cut++) {
+        if (cut > t0 && cut < t0 + 11u) continue; /* a header cut this early is still lost */
+        ar8030_osd_parser p;
+        ar8030_osd_init(&p);
+        int fresh = ar8030_osd_push(&p, wire, cut);
+        fresh |= ar8030_osd_push(&p, wire + cut, t0 + t1 - cut);
+        assert(fresh == 1 && p.screen.count == 1u);
+        assert(p.screen.cell[3][4] == 'S' && p.screen.cell[3][23] == 'S');
+    }
+    /* the rest got lost and another message comes: none of it goes into the screen */
+    ar8030_osd_parser p;
+    ar8030_osd_init(&p);
+    assert(ar8030_osd_push(&p, tel[0], 20u) == 0);
+    assert(ar8030_osd_push(&p, tel[0], t0) == 0);
+    assert(ar8030_osd_push(&p, tel[1], t1) == 1 && p.screen.cell[3][4] == 'S');
+}
+
 static void test_two_screens_one_push(void) {
     ar8030_osd_parser p;
     ar8030_osd_init(&p);
@@ -207,6 +237,7 @@ int main(void) {
     test_msp_crc_func_reject();
     test_msp_oversize_and_resync();
     test_msp_direction_in();
+    test_type2_split();
     test_two_screens_one_push();
     printf("ar8030_osd_msp_test: OK\n");
     return 0;

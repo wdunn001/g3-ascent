@@ -171,18 +171,26 @@ static void info_read(ar8030_osd_parser *p, size_t body) {
     a->infos++;
 }
 
-/* It is longer than a packet may be: gathered on the side, so that a lost piece costs nothing else. The next one comes 2 s later */
+static int header_sum_ok(const uint8_t *d) { return d[2] == (uint8_t)(d[3] + d[4] + d[5]); }
+
+/* Whether `n` bytes can be the beginning of a type-0x50 message's 7-byte header */
+static int info_begins(const uint8_t *h, size_t n) {
+    return h[0] == 0xfeu && (n < 2u || h[1] == 0xa5u) && (n < 6u || header_sum_ok(h)) && (n < 7u || h[6] == 0x50u);
+}
+
+/* It is longer than a packet may be: gathered on the side, so that a lost piece costs nothing else. The next one comes 2 s later.
+ * The radio fills its packets from a byte stream, so the header may be cut anywhere too. */
 static void info_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
-    if (n >= 6u && d[0] == 0xfeu && d[1] == 0xa5u && d[2] == (uint8_t)(d[3] + d[4] + d[5])) p->info_len = 0u; /* another message: the rest got lost */
+    if (n >= 6u && d[0] == 0xfeu && d[1] == 0xa5u && header_sum_ok(d)) p->info_len = 0u; /* another message: the rest got lost */
     for (size_t i = 0u; i < n;) {
-        if (!p->info_len) {
-            while (i + 7u <= n && !(d[i] == 0xfeu && d[i + 1u] == 0xa5u && d[i + 6u] == 0x50u && d[i + 2u] == (uint8_t)(d[i + 3u] + d[i + 4u] + d[i + 5u]))) i++;
-            if (i + 7u > n) return;
+        if (p->info_len < 7u) {
+            p->info[p->info_len++] = d[i++];
+            while (p->info_len && !info_begins(p->info, p->info_len)) memmove(p->info, p->info + 1u, --p->info_len);
         }
-        const uint8_t *h = p->info_len ? p->info : d + i;
-        const size_t body = (size_t)((uint32_t)h[4] | (uint32_t)h[5] << 8) >> 4, all = body + 11u;
-        if (all > sizeof p->info) {     /* (only at its beginning) */
-            i += 7u;
+        if (p->info_len < 7u) continue;
+        const size_t body = (size_t)((uint32_t)p->info[4] | (uint32_t)p->info[5] << 8) >> 4, all = body + 11u;
+        if (all > sizeof p->info) {
+            p->info_len = 0u;
             continue;
         }
         const size_t left = all - p->info_len, take = left < n - i ? left : n - i;
@@ -195,11 +203,29 @@ static void info_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
     }
 }
 
+/* The flight controller's bytes in a type-2 message: `want` of them, of which `d` has the first `n`. Keeps count of what the next
+ * packet has to bring. Returns 1 if a screen is complete. */
+static int msp_piece(ar8030_osd_parser *p, const uint8_t *d, size_t n, size_t want) {
+    const size_t take = want < n ? want : n;
+    int fresh = 0;
+    for (size_t k = 0u; k < take; k++) fresh |= msp_feed_byte(p, d[k]);
+    p->msp_left = want - take;
+    return fresh;
+}
+
 int ar8030_osd_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
     if (!p || !d) return 0;
     int fresh = 0;
+    size_t i = 0u;
     info_push(p, d, n);
-    for (size_t i = 0u; i + 11u <= n;) {
+    if (p->msp_left) {
+        if (n >= 6u && d[0] == 0xfeu && d[1] == 0xa5u && header_sum_ok(d)) p->msp_left = p->msp_len = 0u; /* another message: the rest got lost, and that screen */
+        else {
+            i = p->msp_left < n ? p->msp_left : n;
+            fresh = msp_piece(p, d, n, p->msp_left);
+        }
+    }
+    while (i + 11u <= n) {
         if (d[i] != 0xfeu || d[i + 1u] != 0xa5u) {
             i++;
             continue;
@@ -232,9 +258,10 @@ int ar8030_osd_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
             p->air.p864 = d[i + 7u] == 'K' && d[i + 8u] == 'A' && (d[i + 10u] & 0x40u);
             p->air.versions++;
             i += 7u + len;
-        } else if (type == 2u && len && i + 7u + len <= n) {
+        } else if (type == 2u && len && (i + 7u + len <= n || header_sum_ok(d + i))) {
             /* the length counts the type byte: one byte more would put a 0 into every screen longer than one message */
-            for (size_t k = 0u; k + 1u < len; k++) fresh |= msp_feed_byte(p, d[i + 7u + k]);
+            fresh |= msp_piece(p, d + i + 7u, n - i - 7u, len - 1u);
+            if (i + 7u + len > n) break; /* it goes on in the next packet */
             i += 7u + len;
         } else {
             i += 2u;
