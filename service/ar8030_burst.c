@@ -400,9 +400,11 @@ void ar8030_burst_symbol(const ar8030_burst_tables *t, ar8030_burst_state *st, c
         c[1] += x[t->pilots[d][j]].q * t->signs[d][j];
     }
     int32_t re = c[0] >> (4 + by_m), im = c[1] >> (4 + by_m);
+    if (!c[0] && !c[1]) {
+        for (int plane = 0; plane < 6; plane++) memset(st->soft[plane][s], 0, (size_t)n * sizeof st->soft[0][0][0]);
+        return;
+    }
     const uint32_t size = (uint32_t)(re * re + im * im);
-    int32_t re_chk = re, im_chk = im;
-    const int32_t half = num[FPVOS_BURST_DUE] << doubled(&re_chk, &im_chk) >> 1;
     const int32_t twice = doubled(&re, &im);
     const ar8030_ci16 by = { (int16_t)re, (int16_t)im };
     int32_t *out = num + FPVOS_BURST_SUMS + 4 * d;
@@ -410,8 +412,6 @@ void ar8030_burst_symbol(const ar8030_burst_tables *t, ar8030_burst_state *st, c
     out[1] = c[1];
     out[2] = (int32_t)(((uint32_t)re & 0xffffu) | (uint32_t)im << 16);
     out[3] = twice;
-
-    if (size < 4096u || (half <= 32767 && size < (uint32_t)(half * half >> 13))) return;
 
     /* One louder than that is scaled by half, or a quarter ...: its points are where they belong, and all it loses is weight against the others. (Until
      * 2026-12-27 its borders stayed behind and its points ran over: a signal that got twice as loud within a burst was lost, however clean.) With twice the
@@ -451,9 +451,11 @@ void ar8030_burst_symbol_eq(const ar8030_burst_tables *t, ar8030_burst_state *st
         c[1] += x[t->pilots[d][j]].q * t->signs[d][j];
     }
     int32_t re = c[0] >> (4 + by_m), im = c[1] >> (4 + by_m);
+    if (!c[0] && !c[1]) {
+        for (int plane = 0; plane < 6; plane++) memset(st->soft[plane][s], 0, (size_t)n * sizeof st->soft[0][0][0]);
+        return;
+    }
     const uint32_t size = (uint32_t)(re * re + im * im);
-    int32_t re_chk = re, im_chk = im;
-    const int32_t half = num[FPVOS_BURST_DUE] << doubled(&re_chk, &im_chk) >> 1;
     const int32_t twice = doubled(&re, &im);
     const ar8030_ci16 by = { (int16_t)re, (int16_t)im };
     int32_t *out = num + FPVOS_BURST_SUMS + 4 * d;
@@ -461,8 +463,6 @@ void ar8030_burst_symbol_eq(const ar8030_burst_tables *t, ar8030_burst_state *st
     out[1] = c[1];
     out[2] = (int32_t)(((uint32_t)re & 0xffffu) | (uint32_t)im << 16);
     out[3] = twice;
-
-    if (size < 4096u || (half <= 32767 && size < (uint32_t)(half * half >> 13))) return;
 
     /* A louder one: as in ar8030_burst_symbol(), but only the first is not to be trusted. The weights here do not follow the size, so all
      * behind it would count for little; there the samples may run over until they are eased. */
