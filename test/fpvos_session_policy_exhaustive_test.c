@@ -17,6 +17,12 @@
 
 #include "fpvos_session.h"
 
+static void on_alarm(int s) {
+    (void)s;
+    fputs("fpvos_session_policy_exhaustive_test: timed out\n", stderr);
+    _exit(124);
+}
+
 static int again_expect(int fails_before, int code, int64_t ran_ms, int expect_again, int expect_fails_after) {
     fpvos_session_policy p = { .fails = fails_before };
     const int got = fpvos_session_again(&p, code, ran_ms);
@@ -119,6 +125,8 @@ static void lock_held_semantics(void) {
 }
 
 int main(void) {
+    signal(SIGALRM, on_alarm);
+    alarm(110);
     again_terminal();
     again_air_paths_reset_fails();
     again_failure_budget();

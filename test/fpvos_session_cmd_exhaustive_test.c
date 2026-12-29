@@ -26,6 +26,12 @@
 volatile sig_atomic_t g_stop;
 static void on_signal(int s) { (void)s; g_stop = 1; }
 
+static void on_alarm(int s) {
+    (void)s;
+    fputs("fpvos_session_cmd_exhaustive_test: timed out\n", stderr);
+    _exit(124);
+}
+
 const char *fpvos_run_root(void) { return getenv("TG_RUN_ROOT"); }
 
 static void note(char c) {
@@ -126,6 +132,7 @@ static pid_t start_session(const char *steps, int pair) {
     setenv("TEST_STEPS", steps, 1);
     const pid_t pid = fork();
     if (pid == 0) {
+        signal(SIGTERM, on_signal);
         char *av[] = { (char *)"fpvos_view", (char *)"session", pair ? (char *)"--pair" : NULL, NULL };
         const int argc = pair ? 3 : 2;
         if (!pair) av[2] = NULL;
@@ -140,6 +147,12 @@ static void until_events(const char *want) {
         fprintf(stderr, "events %s, not %s\n", events(), want);
         abort();
     }
+}
+
+/* Receiver may finish stock shortly after the supervisor exits. */
+static void wait_radio_clear(void) {
+    for (int i = 0; i < 500 && has(TG_FPVOS_RADIO_FILE); i++) usleep(10000);
+    assert(!has(TG_FPVOS_RADIO_FILE));
 }
 
 static int session_exit(pid_t pid) {
@@ -187,8 +200,8 @@ static void every_restart_exit_stocks_on_clean_child(void) {
 
 static void crash_restart_then_supervisor_stock(void) {
     g_stop = 0;
-    const pid_t pid = start_session("CC", 0);
-    until_events("jljl");
+    const pid_t pid = start_session("CS", 0);
+    until_events("jljl"); /* one crash, one clean restart through load */
     kill(pid, SIGTERM);
     assert(session_exit(pid) == 0);
     assert(!strcmp(events(), "jljls"));
@@ -223,6 +236,17 @@ static void stock_restore_failure_surfaces(void) {
     assert(has(TG_FPVOS_RADIO_FILE));
     status_has("Radio not restored");
     unsetenv("TEST_STOCK_FAIL");
+}
+
+static void refused_start_surfaces_status(void) {
+    char fly[240];
+    assert(fpvos_run_file(fly, sizeof fly, TG_FPVOS_FLYING_FILE) == 0);
+    assert(close(open(fly, O_RDWR | O_CREAT | O_CLOEXEC, 0644)) == 0);
+    g_stop = 0;
+    assert(session_exit(start_session("S", 0)) == 1);
+    status_has("Refused");
+    assert(unlink(fly) == 0);
+    assert(strchr(events(), 'l') == NULL);
 }
 
 static void claim_while_running_refused(void) {
@@ -261,7 +285,57 @@ static void malformed_move_treated_as_lost(void) {
     assert(session_exit(pid) == 0);
 }
 
+static void pair_mode_uses_bind_once(void) {
+    g_stop = 0;
+    const pid_t pid = start_session("LS", 1);
+    until_events("blsjl");
+    kill(pid, SIGTERM);
+    assert(session_exit(pid) == 0);
+    assert(!strcmp(events(), "blsjls"));
+    assert(!has(TG_FPVOS_RADIO_FILE));
+    assert(!locked());
+}
+
+static void supervisor_sigkill_stocks_radio(void) {
+    g_stop = 0;
+    const pid_t pid = start_session("S", 0);
+    until_events("jl");
+    kill(pid, SIGKILL);
+    int st;
+    assert(waitpid(pid, &st, 0) == pid && WIFSIGNALED(st));
+    until_events("jls");
+    for (int i = 0; i < 500 && locked(); i++) usleep(10000);
+    assert(!locked());
+    wait_radio_clear();
+}
+
+static void clean_stop_clears_home_status(void) {
+    char status[240];
+    assert(fpvos_run_file(status, sizeof status, TG_HOME_STATUS) == 0);
+    close(open(status, O_WRONLY | O_CREAT, 0644));
+    g_stop = 0;
+    const pid_t pid = start_session("S", 0);
+    until_events("jl");
+    kill(pid, SIGTERM);
+    assert(session_exit(pid) == 0);
+    assert(access(status, F_OK) != 0);
+}
+
+/* One crashed child leaves radio marked; default follow-up child stocks on stop. */
+static void lone_crash_step_retries_then_stocks(void) {
+    g_stop = 0;
+    const pid_t pid = start_session("C", 0);
+    until_events("jljl");
+    kill(pid, SIGTERM);
+    assert(session_exit(pid) == 0);
+    assert(!strcmp(events(), "jljls"));
+    assert(!has(TG_FPVOS_RADIO_FILE));
+    assert(!locked());
+}
+
 int main(int argc, char **argv) {
+    signal(SIGALRM, on_alarm);
+    alarm(170);
     signal(SIGTERM, on_signal);
     if (argc > 1 && !strcmp(argv[1], "join")) {
         assert(!strcmp(argv[2], "--session"));
@@ -282,9 +356,14 @@ int main(int argc, char **argv) {
     four_failures_give_up_and_stock();
     radio_never_loaded_no_supervisor_stock();
     stock_restore_failure_surfaces();
+    refused_start_surfaces_status();
     claim_while_running_refused();
     leave_file_ends_session();
     malformed_move_treated_as_lost();
+    pair_mode_uses_bind_once();
+    supervisor_sigkill_stocks_radio();
+    clean_stop_clears_home_status();
+    lone_crash_step_retries_then_stocks();
 
     snprintf(conf, sizeof conf, "rm -rf '%s'", root);
     assert(system(conf) == 0);

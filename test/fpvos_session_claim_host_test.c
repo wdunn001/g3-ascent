@@ -30,6 +30,12 @@ static char g_root[] = "/tmp/fpvos_claim_XXXXXX";
 
 const char *fpvos_run_root(void) { return g_root; }
 
+static void on_alarm(int s) {
+    (void)s;
+    fputs("fpvos_session_claim_host_test: timed out\n", stderr);
+    _exit(124);
+}
+
 static int g_load_rc = -1, g_stock_rc, g_stock_wait = -1, g_stock_calls;
 
 int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
@@ -181,6 +187,7 @@ static void radio_load_stock_contract(void) {
 
     const char *w = "";
     assert(fpvos_radio_claim(&w) == 0);
+    assert(fpvos_radio_claimed());
 
     assert(fpvos_radio_load(NULL, &g_stop) != 0);
     path_of(radio, sizeof radio, TG_FPVOS_RADIO_FILE);
@@ -189,6 +196,7 @@ static void radio_load_stock_contract(void) {
     g_load_rc = 0;
     assert(fpvos_radio_load(NULL, &g_stop) == 0);
     assert(access(radio, F_OK) == 0);
+    assert(fpvos_radio_claimed());
 
     g_stock_rc = 0;
     g_stock_calls = 0;
@@ -227,6 +235,8 @@ static void log_cap_truncates(void) {
 }
 
 int main(void) {
+    signal(SIGALRM, on_alarm);
+    alarm(110);
     assert(mkdtemp(g_root));
     g_load_rc = g_stock_rc = 0;
     run_file_bounds();
