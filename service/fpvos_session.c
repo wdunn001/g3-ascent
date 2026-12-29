@@ -512,6 +512,8 @@ int cmd_session(int argc, char **argv) {
     if (fpvos_radio_claim(&why) != 0) {
         fprintf(stderr, "session: not started: %s\n", why);
         if (strcmp(why, "fpvOS already runs") != 0) { /* else the status is the other one's */
+            char dir[320];
+            if (fpvos_run_file(dir, sizeof dir, "") == 0) (void)mkdir(dir, 0771);
             fpvos_session_status_on();
             status_write(0, "red", "Not started", why, "Refused", -1);
         }

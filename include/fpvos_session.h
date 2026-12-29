@@ -63,7 +63,10 @@ static inline int fpvos_session_again(fpvos_session_policy *p, int code, int64_t
         p->fails = 0;   /* the radio works */
         return 1;
     default:
-        if (ran_ms >= FPVOS_SESSION_STEADY_MS) p->fails = 0;
+        if (ran_ms >= FPVOS_SESSION_STEADY_MS) {
+            p->fails = 0;
+            return 1;
+        }
         return ++p->fails < FPVOS_SESSION_FAILS;
     }
 }
