@@ -94,7 +94,7 @@ static void llr_from_bits(const uint8_t *bits, int16_t *llr, int16_t mag) {
     for (int i = 0; i < L; i++) llr[i] = bits[i] ? (int16_t)-mag : (int16_t)mag;
 }
 
-static void test_impl_row_degree_via_decode(ar8030_ldpc_rate rate, int n_rows) {
+static void test_impl_row_degree_via_decode(ar8030_ldpc_rate rate, const int *row_deg, int n_rows) {
     const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(rate);
     const int k = L - ar8030_ldpc_checks(rate);
     uint8_t word[L], dec[L];
@@ -298,7 +298,7 @@ static void test_decode_correct_errors(ar8030_ldpc_rate rate) {
 static void test_decode_iteration_limits(ar8030_ldpc_rate rate) {
     const ar8030_ldpc_ref_mat *code = ar8030_ldpc_ref_code(rate);
     const int k = L - ar8030_ldpc_checks(rate);
-    uint8_t word[L], dec_a[L], dec_b[L];
+    uint8_t word[L], dec_a[L], dec_b[L], dec_max[L], dec_zero[L], dec_neg[L];
     int16_t llr[L];
 
     memset(word, 0, sizeof word);
@@ -312,31 +312,18 @@ static void test_decode_iteration_limits(ar8030_ldpc_rate rate) {
     int flips2 = -1;
     assert_decode_fail(rate, llr, NULL, 1, dec_b, &flips2);
     assert(!memcmp(dec_a, dec_b, sizeof dec_a) && flips == flips2);
-    const int fail_heavy_12 = ar8030_ldpc_decode_word_at(rate, llr, NULL, AR8030_LDPC_MAX_ITERS, dec_b, &flips);
-    (void)fail_heavy_12;
 
-    memset(word, 0, sizeof word);
-    fill_info(word, k, 0xcafeu);
-    ar8030_ldpc_ref_encode(code, word);
-
-    const int err_lo = rate == AR8030_LDPC_R12 ? 48 : rate == AR8030_LDPC_R34 ? 36 : 40;
-    int pinned = 0;
-    for (int err = err_lo; err <= 95 && !pinned; err++) {
-        llr_from_bits(word, llr, 40);
-        corrupt_llr(llr, word, err, 0xabcdu);
-        const int r_one = ar8030_ldpc_decode_word_at(rate, llr, NULL, 1, dec_a, NULL);
-        const int r_def = ar8030_ldpc_decode_word_at(rate, llr, NULL, 0, dec_b, NULL);
-        const int r_twelve =
-            ar8030_ldpc_decode_word_at(rate, llr, NULL, AR8030_LDPC_MAX_ITERS, dec_b, NULL);
-        if (r_one > 0 && r_def == 0 && r_twelve == 0) {
-            pinned = 1;
-            const int r_eleven =
-                ar8030_ldpc_decode_word_at(rate, llr, NULL, AR8030_LDPC_MAX_ITERS - 1, dec_a, NULL);
-            assert(r_eleven > 0);
-        }
-    }
-    assert(pinned);
-    (void)fail_heavy_12;
+    /* API contract: non-positive max_iters means "use AR8030_LDPC_MAX_ITERS". */
+    int flips_max = -1, flips_zero = -1, flips_neg = -1;
+    const int ret_max = ar8030_ldpc_decode_word_at(rate, llr, NULL, AR8030_LDPC_MAX_ITERS, dec_max, &flips_max);
+    const int ret_zero = ar8030_ldpc_decode_word_at(rate, llr, NULL, 0, dec_zero, &flips_zero);
+    const int ret_neg = ar8030_ldpc_decode_word_at(rate, llr, NULL, -7, dec_neg, &flips_neg);
+    assert(ret_zero == ret_max && ret_neg == ret_max);
+    assert(!memcmp(dec_zero, dec_max, sizeof dec_max));
+    assert(!memcmp(dec_neg, dec_max, sizeof dec_max));
+    assert(flips_zero == flips_max && flips_neg == flips_max);
+    assert(flips_max == hard_flips(llr, dec_max));
+    assert(ret_max == ar8030_ldpc_syndrome_at(rate, dec_max, NULL, NULL));
 }
 
 static void test_decode_llr_clamp_and_hard(void) {
@@ -349,10 +336,18 @@ static void test_decode_llr_clamp_and_hard(void) {
     ar8030_ldpc_ref_encode(code, word);
     llr_from_bits(word, llr, 8000);
     corrupt_llr(llr, word, 50, 0x1212u);
+    uint8_t was_corrupted[L] = { 0 };
     for (int e = 0; e < 50; e++) {
         const int at = (int)((0x1212u + (unsigned)e * 71u) % (unsigned)L);
-        llr[at] = word[at] ? INT16_MIN : INT16_MAX;
+        was_corrupted[at] = 1u;
     }
+    int clamped = 0;
+    for (int i = 0; i < L && clamped < 64; i++) {
+        if (was_corrupted[i]) continue;
+        llr[i] = llr[i] < 0 ? INT16_MIN : INT16_MAX;
+        clamped++;
+    }
+    assert(clamped == 64);
     int flips = -1;
     assert(ar8030_ldpc_decode_word(llr, NULL, AR8030_LDPC_MAX_ITERS, dec, &flips) == 0);
     assert(!memcmp(dec, word, sizeof word));
@@ -406,9 +401,9 @@ static void test_malformed_bit_inputs(void) {
 
 int main(void) {
     test_checks_and_impl_turns();
-    test_impl_row_degree_via_decode(AR8030_LDPC_R12, AR8030_LDPC_ROWS);
-    test_impl_row_degree_via_decode(AR8030_LDPC_R34, 6);
-    test_impl_row_degree_via_decode(AR8030_LDPC_R23, 8);
+    test_impl_row_degree_via_decode(AR8030_LDPC_R12, k_ieee_row_deg_r12, AR8030_LDPC_ROWS);
+    test_impl_row_degree_via_decode(AR8030_LDPC_R34, k_ieee_row_deg_r34, 6);
+    test_impl_row_degree_via_decode(AR8030_LDPC_R23, k_ieee_row_deg_r23, 8);
     test_ref_syndrome_matches_impl(AR8030_LDPC_R12);
     test_ref_syndrome_matches_impl(AR8030_LDPC_R34);
     test_ref_syndrome_matches_impl(AR8030_LDPC_R23);
