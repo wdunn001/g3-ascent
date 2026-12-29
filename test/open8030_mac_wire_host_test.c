@@ -43,6 +43,53 @@ static void test_mac_parse_bad_magic_and_reserved(void) {
     assert(open8030_mac_parse(b, sizeof b, &pkt) == -2);
 }
 
+/* Build a 0x58 header using only include/open8030_mac.h layout + ref CRC (no codec internals). */
+static size_t ref_mac_wire_minimal(uint8_t *buf, size_t cap, uint8_t seq, uint8_t opaque) {
+    assert(cap >= 8u);
+    memset(buf, 0, 8u);
+    buf[0] = OPEN8030_MAC_MAGIC;
+    buf[4] = seq;
+    buf[5] = opaque;
+    ref_wr_le16(buf + 2, ref_crc16_zero_bytes_2_3(buf, 8u));
+    return 8u;
+}
+
+static size_t ref_mac_wire_one_payload(uint8_t *buf, size_t cap, uint8_t seq,
+                                        uint8_t port, uint8_t flags, uint32_t plen,
+                                        const uint8_t *payload) {
+    assert(cap >= 12u + plen);
+    memset(buf, 0, 12u + plen);
+    buf[0] = OPEN8030_MAC_MAGIC;
+    buf[4] = seq;
+    buf[6] = 0u;
+    buf[7] = 1u;
+    const uint32_t desc = (plen << 12) | ((uint32_t)flags << 8) | (uint32_t)port;
+    ref_wr_le32(buf + 8, desc);
+    ref_wr_le16(buf + 2, ref_crc16_zero_bytes_2_3(buf, 12u));
+    if (plen > 0u && payload != NULL) memcpy(buf + 12u, payload, plen);
+    return 12u + plen;
+}
+
+static void test_mac_independent_wire_builder_roundtrip(void) {
+    uint8_t buf[64];
+    open8030_mac_packet pkt;
+
+    const size_t n0 = ref_mac_wire_minimal(buf, sizeof buf, 0x2au, 0x55u);
+    assert(open8030_mac_parse(buf, n0, &pkt) == 0);
+    assert(pkt.seq == 0x2au && pkt.opaque == 0x55u);
+    assert(pkt.outband_len == 0u && pkt.outband == NULL);
+    assert(pkt.payload_count == 0u && pkt.wire_len == 8u);
+
+    static const uint8_t pay[] = { 0x11u, 0x22u, 0x33u };
+    const size_t n1 = ref_mac_wire_one_payload(buf, sizeof buf, 0xfeu, 9u, 0x0cu, 3u, pay);
+    assert(open8030_mac_parse(buf, n1, &pkt) == 0);
+    assert(pkt.seq == 0xfeu && pkt.payload_count == 1u);
+    assert(pkt.payloads[0].port == 9u && pkt.payloads[0].flags == 0x0cu);
+    assert(pkt.payloads[0].length == 3u);
+    assert(memcmp(pkt.payloads[0].data, pay, 3) == 0);
+    assert(pkt.wire_len == n1);
+}
+
 static void test_mac_parse_descriptor_count_and_header_len(void) {
     uint8_t b[128];
     open8030_mac_packet pkt;
@@ -269,6 +316,7 @@ int main(void) {
     test_mac_parse_null_and_short();
     test_mac_parse_bad_magic_and_reserved();
     test_mac_parse_descriptor_count_and_header_len();
+    test_mac_independent_wire_builder_roundtrip();
     test_mac_parse_crc_outband_payload_errors();
     test_mac_outband_padding_and_zero_len_payload();
     test_mac_seq_opaque_bytes_passthrough();

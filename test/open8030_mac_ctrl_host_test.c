@@ -98,6 +98,10 @@ static void test_ap_full_parse_errors(void) {
     memcpy(buf, k_ap_full_declared_40, 40u);
     assert(open8030_parse_ap_full(buf, 35u, &fc) == -2);
 
+    memcpy(buf, k_ap_full_field_decode, 32u);
+    buf[0] = 33u;
+    assert(open8030_parse_ap_full(buf, 32u, &fc) == -2);
+
     memcpy(buf, k_ap_full_crc_scan, 32u);
     buf[2] ^= 0x55u;
     assert(open8030_parse_ap_full(buf, 32u, &fc) == -3);
