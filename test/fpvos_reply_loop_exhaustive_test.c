@@ -27,15 +27,35 @@ static uint32_t take_order(fpvos_reply_loop *l, uint32_t head) {
     return fpvos_loop_order(l, head);
 }
 
-static void feed_bits(fpvos_reply_loop *l, uint32_t kind) {
+static fpvos_link link_plain(void) {
     fpvos_link lk;
     fpvos_link_init(&lk, k_ground, 15u, 0, 0u);
     memcpy(lk.air, k_air, 4u);
     lk.have_air = 1;
-    lk.login = (kind >= 8u);
-    uint32_t want[FPVOS_LOOP_WORDS];
-    assert(fpvos_link_message(&lk, (uint8_t)(1u << (kind % 8u)), -493312.5, 500.0f, want) == 0);
-    for (uint32_t i = 0u; i < FPVOS_LOOP_WORDS; i++) l->in[i] ^= want[i];
+    return lk;
+}
+
+static void feed_bits(fpvos_reply_loop *l, uint32_t kind) {
+    fpvos_link base = link_plain();
+    if (kind >= 8u) base.key_left = 1u;
+    fpvos_link seq = base;
+    uint32_t at0[FPVOS_LOOP_WORDS], atn[FPVOS_LOOP_WORDS];
+    assert(fpvos_link_message(&base, 0u, -493312.5, 500.0f, at0) == 0);
+    assert(fpvos_link_message(&seq, (uint8_t)(1u << (kind % 8u)), -493312.5, 500.0f, atn) == 0);
+    for (uint32_t i = 0u; i < FPVOS_LOOP_WORDS; i++) l->in[i] = at0[i] ^ atn[i];
+}
+
+static void load_all_bit_patterns(fpvos_reply_loop *l, uint32_t *no) {
+    for (uint32_t b = 0u; b < FPVOS_SAY_BITS; b++) {
+        feed_bits(l, b);
+        assert(take_order(l, FPVOS_SAY_HEAD(b, 0u, ++*no)) == 1u);
+    }
+}
+
+static void load_always_message(fpvos_reply_loop *l, uint32_t *no) {
+    fpvos_link base = link_plain();
+    assert(fpvos_link_message(&base, 0u, -493312.5, 500.0f, l->in) == 0);
+    assert(take_order(l, FPVOS_SAY_HEAD(FPVOS_SAY_ALWAYS, 0u, ++*no)) == 1u);
 }
 
 static void assert_next(fpvos_reply_loop *l, fpvos_link *k) {
@@ -75,13 +95,10 @@ static void test_order_sequence_and_checksum(void) {
 static void test_times_queue_and_zero_count(void) {
     static fpvos_reply_loop l;
     loop_zero(&l);
-    fpvos_link k;
-    fpvos_link_init(&k, k_ground, 15u, 0, 0u);
-    memcpy(k.air, k_air, 4u);
-    k.have_air = 1;
+    fpvos_link k = link_plain();
     uint32_t no = 0u;
-    feed_bits(&l, 0u);
-    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_ALWAYS, 0u, ++no)) == 1u);
+    load_all_bit_patterns(&l, &no);
+    load_always_message(&l, &no);
     assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_GO, 10u, ++no)) == 1u && l.on);
 
     const uint32_t h0 = FPVOS_SAY_HEAD(FPVOS_SAY_TIMES, 0u, ++no);
@@ -107,27 +124,25 @@ static void test_times_queue_and_zero_count(void) {
     assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_TIMES, 1u, no + 1u)) == 0u && l.last == no);
     memset(l.in, 0x44u, sizeof l.in);
     const uint32_t hq = l.head;
-    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_TIMES, 0u, ++no)) == 0u && l.head == hq);
+    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_TIMES, 0u, no + 1u)) == 0u && l.head == hq);
     assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_STOP, 0u, ++no)) == 1u && l.head == l.tail);
 }
 
 static void test_command_resend(void) {
     static fpvos_reply_loop l;
     loop_zero(&l);
-    fpvos_link rate, key, plain;
-    fpvos_link_init(&rate, k_ground, 15u, 0, 0u);
-    memcpy(rate.air, k_air, 4u);
-    rate.have_air = 1;
+    fpvos_link rate = link_plain(), key, plain;
     rate.mcs = 5;
     rate.mcs_left = 100u;
     key = rate;
     key.key_left = 100u;
+    key.mcs = FPVOS_LINK_NO_MCS;
     plain = rate;
     plain.mcs_left = 0u;
     key.mcs_left = 0u;
     uint32_t no = 0u;
-    feed_bits(&l, 0u);
-    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_ALWAYS, 0u, ++no)) == 1u);
+    load_all_bit_patterns(&l, &no);
+    load_always_message(&l, &no);
     assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_GO, 50u, ++no)) == 1u);
     assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_POLICY, FPVOS_POLICY(1, 1, 0, 1), ++no)) == 1u);
 
@@ -146,13 +161,10 @@ static void test_command_resend(void) {
 static void test_stop_go_and_packet_wrap(void) {
     static fpvos_reply_loop l;
     loop_zero(&l);
-    fpvos_link k;
-    fpvos_link_init(&k, k_ground, 15u, 0, 0u);
-    memcpy(k.air, k_air, 4u);
-    k.have_air = 1;
+    fpvos_link k = link_plain();
     uint32_t no = 0u;
-    feed_bits(&l, 0u);
-    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_ALWAYS, 0u, ++no)) == 1u);
+    load_all_bit_patterns(&l, &no);
+    load_always_message(&l, &no);
     assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_GO, 254u, ++no)) == 1u);
 
     for (uint32_t i = 0u; i < 6u; i++) assert_next(&l, &k);
@@ -217,17 +229,14 @@ static void test_rate_turn_timing(void) {
 static void test_width_key_and_fall_times(void) {
     static fpvos_reply_loop l;
     loop_zero(&l);
-    fpvos_link kf, idle;
-    fpvos_link_init(&kf, k_ground, 15u, 0, 0u);
-    memcpy(kf.air, k_air, 4u);
-    kf.have_air = 1;
+    fpvos_link kf = link_plain(), idle;
     kf.key_left = 100u;
     kf.key_no = 42u;
     idle = kf;
     idle.key_left = 0u;
     uint32_t no = 0u;
-    feed_bits(&l, 8u);
-    assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_ALWAYS, 0u, ++no)) == 1u);
+    load_all_bit_patterns(&l, &no);
+    load_always_message(&l, &no);
     assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_GO, 0u, ++no)) == 1u);
 
     assert(take_order(&l, FPVOS_SAY_HEAD(FPVOS_SAY_WIDTH, 99u, ++no)) == 1u && !(l.have_width & 128u));
