@@ -1,5 +1,5 @@
 /*
- * fpvos_osd_link_boundary_test.c — edge cases for osd.sock sender and preload rules.
+ * fpvos_osd_link_boundary_test.c — edge cases for the osd.sock sender (fpvos_view side).
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -61,15 +61,16 @@ static void test_screen_resend_on_page_only_change(void) {
     osd_fixture_cleanup(&f);
 }
 
-/* Zero-init must be safe: fd 0 is stdin, not an open UI link. */
-static void test_open_on_zeroed_link(void) {
+/* fpvos_osd_link_open always resets stale state before binding a new socket. */
+static void test_open_resets_stale_link(void) {
     fpvos_osd_link l;
-    osd_link_zero(&l);
+    memset(&l, 0xA5, sizeof l);
 
     osd_link_fixture f;
     osd_fixture_root(&f);
     osd_fixture_listen(&f);
     assert(fpvos_osd_link_open(&l, f.root) == 0);
+    assert(l.fd >= 0);
     ar8030_osd_screen s;
     osd_make_screen(&s, 6);
     fpvos_osd_link_screen(&l, &s);
@@ -159,7 +160,7 @@ static void test_alive_never_before_first_screen(void) {
 
 int main(void) {
     osd_test_arm_deadline();
-    test_open_on_zeroed_link();
+    test_open_resets_stale_link();
     test_page_mask_corners();
     test_screen_resend_on_page_only_change();
     test_failed_open_is_inert();

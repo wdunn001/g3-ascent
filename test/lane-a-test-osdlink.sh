@@ -20,3 +20,7 @@ OSD_TIMEOUT=(timeout "${OSD_TEST_DEADLINE_SEC:-120}")
 
 "${OSD_CC[@]}" test/fpvos_osd_link_disconnect_test.c "${OSD_OBJ[@]}" -o /tmp/fpvos_osd_link_disconnect_test
 "${OSD_TIMEOUT[@]}" /tmp/fpvos_osd_link_disconnect_test
+
+"${OSD_CC[@]}" test/fpvos_osd_link_close_guard_test.c "${OSD_OBJ[@]}" \
+  -Wl,--wrap=pthread_mutex_destroy -o /tmp/fpvos_osd_link_close_guard_test
+"${OSD_TIMEOUT[@]}" /tmp/fpvos_osd_link_close_guard_test

@@ -8,6 +8,7 @@
 #endif
 #include "fpvos_osd_link.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -50,8 +51,21 @@ int fpvos_osd_link_open(fpvos_osd_link *l, const char *run_root) {
     return 0;
 }
 
+static int post_transient_errno(int e) {
+    return e == EAGAIN || e == EWOULDBLOCK || e == EINTR || e == ENOBUFS;
+}
+
 static int post(fpvos_osd_link *l, const fpvos_osd_msg *m, size_t len) {
-    return l->fd >= 0 && sendto(l->fd, m, len, MSG_DONTWAIT, (const struct sockaddr *)&l->to, sizeof l->to) == (ssize_t)len;
+    if (l->fd < 0)
+        return 0;
+    const ssize_t n = sendto(l->fd, m, len, MSG_DONTWAIT, (const struct sockaddr *)&l->to, sizeof l->to);
+    return n == (ssize_t)len;
+}
+
+static int post_listener_gone(fpvos_osd_link *l, const fpvos_osd_msg *m, size_t len) {
+    if (post(l, m, len))
+        return 0;
+    return !post_transient_errno(errno);
 }
 
 void fpvos_osd_link_screen(fpvos_osd_link *l, const ar8030_osd_screen *s) {
@@ -75,7 +89,7 @@ int fpvos_osd_link_tick(fpvos_osd_link *l, int kbps, int quality) {
         return 0;
     const fpvos_osd_msg m = { .magic = FPVOS_OSD_MAGIC, .type = FPVOS_OSD_ALIVE, .kbps = kbps, .quality = quality };
     pthread_mutex_lock(&l->mu);
-    if (l->last_ms && !post(l, &m, FPVOS_OSD_HEADER)) l->last_ms = 0; /* the UI restarted: begin again */
+    if (l->last_ms && post_listener_gone(l, &m, FPVOS_OSD_HEADER)) l->last_ms = 0; /* preload went away */
     const int on = l->last_ms != 0;
     pthread_mutex_unlock(&l->mu);
     return on;

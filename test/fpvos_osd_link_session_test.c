@@ -44,9 +44,10 @@ static void test_open_path_too_long(void) {
     fpvos_osd_link_close(&l);
 
     root[max] = 'y';
+    root[max + 1u] = '\0';
     assert(fpvos_osd_link_open(&l, root) == -1);
     assert(l.fd == -1);
-    /* A failed open must be safe to follow with a good one (regression). */
+    /* A failed open must be safe to follow with a good path. */
     root[max] = '\0';
     assert(fpvos_osd_link_open(&l, root) == 0);
     fpvos_osd_link_close(&l);
@@ -132,12 +133,10 @@ static void test_close_bye_only_after_screen(void) {
     osd_fixture_cleanup(&f);
 }
 
-static void test_send_buffer_pressure_clears_session(void) {
+static void test_send_buffer_pressure_keeps_session(void) {
     osd_link_fixture f;
     osd_fixture_root(&f);
     osd_fixture_listen(&f);
-    const int rmem = (int)(2 * sizeof(fpvos_osd_msg));
-    assert(setsockopt(f.in, SOL_SOCKET, SO_RCVBUF, &rmem, sizeof rmem) == 0);
     assert(fpvos_osd_link_open(&f.link, f.root) == 0);
     ar8030_osd_screen s;
     osd_make_screen(&s, 0);
@@ -148,7 +147,7 @@ static void test_send_buffer_pressure_clears_session(void) {
         s.cell[i % AR8030_OSD_ROWS][i % AR8030_OSD_COLS] ^= (uint8_t)(i + 1);
         fpvos_osd_link_screen(&f.link, &s);
     }
-    assert(fpvos_osd_link_tick(&f.link, 7, 8) == 0);
+    assert(fpvos_osd_link_tick(&f.link, 7, 8) == 1);
     osd_drain(&f);
     s.cell[0][1] ^= 0xA7u;
     fpvos_osd_link_screen(&f.link, &s);
@@ -183,7 +182,7 @@ int main(void) {
     test_say_before_screen_when_listening();
     test_listener_restart();
     test_close_bye_only_after_screen();
-    test_send_buffer_pressure_clears_session();
+    test_send_buffer_pressure_keeps_session();
     test_failed_open_does_not_tick();
     printf("fpvos_osd_link_session_test: ok\n");
     return 0;

@@ -61,8 +61,9 @@ static void test_failed_screen_does_not_start_alive_session(void) {
     ar8030_osd_screen s;
     osd_make_screen(&s, 1);
     fpvos_osd_link_screen(&f.link, &s);
-    for (int i = 0; i < 4; i++)
-        assert(fpvos_osd_link_tick(&f.link, 100, 50) == 0);
+    osd_fixture_listen(&f);
+    assert(fpvos_osd_link_tick(&f.link, 100, 50) == 0);
+    assert(osd_fixture_recv(&f, &(fpvos_osd_msg){0}) < 0);
     fpvos_osd_link_close(&f.link);
     osd_fixture_cleanup(&f);
 }
@@ -95,7 +96,7 @@ static void test_listener_gone_mid_session(void) {
     osd_fixture_cleanup(&f);
 }
 
-static void test_open_requires_close_first(void) {
+static void test_reopen_after_close(void) {
     osd_link_fixture f;
     osd_fixture_root(&f);
     osd_fixture_listen(&f);
@@ -122,7 +123,7 @@ int main(void) {
     test_magic_bytes_on_wire();
     test_failed_screen_does_not_start_alive_session();
     test_listener_gone_mid_session();
-    test_open_requires_close_first();
+    test_reopen_after_close();
     printf("fpvos_osd_link_disconnect_test: ok\n");
     return 0;
 }
