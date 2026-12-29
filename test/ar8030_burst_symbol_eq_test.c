@@ -1,5 +1,5 @@
 /*
- * ar8030_burst_symbol_eq_test.c — symbol_eq loud-jump: st->was so only the first step is doubted.
+ * ar8030_burst_symbol_eq_test.c — symbol_eq loud-jump gate/scale rules.
  *
  * symbol_eq expects per-tone MRC-combined rows (ar8030_burst.h); synthesize coherent pilots here
  * rather than feeding pre-channel FFT rows from burst_test_row().
@@ -52,67 +52,92 @@ static void loud_eq_row(const ar8030_burst_tables *t, int k, int scale, ar8030_c
     }
 }
 
-static void test_plateau_was_rule_on_symbol_eq_path(void) {
+static int32_t mag16(ar8030_ci16 z) { return abs(z.i) + abs(z.q); }
+
+static void test_symbol_eq_loud_gate_and_scaling(void) {
     static ar8030_burst_tables t;
-    static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES], quiet_src[AR8030_BURST_TONES], loud_src[AR8030_BURST_TONES], buf[AR8030_BURST_TONES];
+    static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES], src[AR8030_BURST_TONES], buf[AR8030_BURST_TONES];
     static uint8_t sent[2 * WORDS][L];
-    static ar8030_burst_state st;
+    static ar8030_burst_state seeded, st;
     const int32_t w[2][2] = { { 16384, 0 }, { 0, 0 } };
     uint32_t turns[FPVOS_BURST_TURN_WORDS];
     ar8030_ci16 dc[2];
-    int sym0, k = 10;
-    int32_t e_quiet, e_first_loud, e_plateau;
-    uint32_t was_quiet, was_loud;
+    int sym0, k = 10, pilot;
+    int16_t soft_mid[2][AR8030_BURST_TONES], soft_plateau[2][AR8030_BURST_TONES];
+    ar8030_ci16 row_mid[AR8030_BURST_TONES], row_plateau[AR8030_BURST_TONES];
+    int32_t m_doubt, m_plateau;
+    uint32_t size;
+    const int slot = (k - 3) % FPVOS_BURST_HALF;
 
     CHECK(ar8030_burst_tables_make(&t, 2) == 0);
     sym0 = LEAD + 8 + t.fft / 32;
     CHECK(burst_test_make(&t, 6, 0, 28.0, 0.0, 300.0, 41u, x, sent) > LEAD);
     burst_test_turns(0.0, 300.0, w, t.symbol, turns, dc);
-    memset(&st, 0, sizeof st);
+    memset(&seeded, 0, sizeof seeded);
     for (int ki = 0; ki < 3; ki++) {
         ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + ki * t.symbol, row);
-        ar8030_burst_symbol(&t, &st, turns, ki, row);
+        ar8030_burst_symbol(&t, &seeded, turns, ki, row);
     }
-    CHECK(st.num[FPVOS_BURST_DUE] > 0);
-    CHECK(st.num[FPVOS_BURST_RATE] > 0);
-    for (int i = 0; i < t.tones; i++) CHECK(st.power[i] > 0);
+    CHECK(seeded.num[FPVOS_BURST_DUE] > 0);
+    CHECK(seeded.num[FPVOS_BURST_RATE] > 0);
+    for (int i = 0; i < t.tones; i++) CHECK(seeded.power[i] > 0);
+    /* Keep gate-on deterministic: this test targets the previous-size rule and shared scaling rule. */
+    seeded.num[FPVOS_BURST_DUE] = 1;
+    /* Keep scaled below the renormalization loop so the doubt path's shift change is observable. */
+    seeded.num[FPVOS_BURST_SHIFT] = 0;
+    loud_eq_row(&t, k, 2, src);
+    pilot = t.pilots[k - 3][0];
 
-    /* Quiet row must stay below 2*DUE^2; loud row must clear DUE^2 after the /2 in the gate (scale 2 was not enough). */
-    loud_eq_row(&t, k, 1, quiet_src);
-    loud_eq_row(&t, k, 4, loud_src);
-
-    memcpy(buf, quiet_src, sizeof buf);
-    memset(&st.soft[0][0][0], 0, sizeof st.soft);
+    memcpy(buf, src, sizeof buf);
+    memcpy(&st, &seeded, sizeof st);
     st.was = 0u;
     ar8030_burst_symbol_eq(&t, &st, k, buf);
-    e_quiet = soft_energy(&st, k);
-    was_quiet = st.was;
-    CHECK(was_quiet > 0u);
-    CHECK(e_quiet > 0);
+    size = st.was;
+    CHECK(size > 0u);
 
-    memcpy(buf, loud_src, sizeof buf);
-    memset(&st.soft[0][0][0], 0, sizeof st.soft);
-    st.was = was_quiet;
+    /* 1x..2x rise must not be doubted: results match plateau exactly. */
+    memcpy(buf, src, sizeof buf);
+    memcpy(&st, &seeded, sizeof st);
+    st.was = size * 3u / 4u;
     ar8030_burst_symbol_eq(&t, &st, k, buf);
-    e_first_loud = soft_energy(&st, k);
-    was_loud = st.was;
-    CHECK(was_loud > was_quiet);
-    CHECK(e_first_loud > 0);
+    memcpy(row_mid, buf, sizeof row_mid);
+    memcpy(soft_mid[0], st.soft[0][slot], sizeof soft_mid[0]);
+    memcpy(soft_mid[1], st.soft[1][slot], sizeof soft_mid[1]);
 
-    memcpy(buf, loud_src, sizeof buf);
-    memset(&st.soft[0][0][0], 0, sizeof st.soft);
-    st.was = was_loud;
+    memcpy(buf, src, sizeof buf);
+    memcpy(&st, &seeded, sizeof st);
+    st.was = size;
     ar8030_burst_symbol_eq(&t, &st, k, buf);
-    e_plateau = soft_energy(&st, k);
-    CHECK(e_plateau > 0);
-    /* First loud symbol after a smaller one is /8 gated; the same loud size again is not. */
-    CHECK(e_plateau > e_first_loud);
+    memcpy(row_plateau, buf, sizeof row_plateau);
+    memcpy(soft_plateau[0], st.soft[0][slot], sizeof soft_plateau[0]);
+    memcpy(soft_plateau[1], st.soft[1][slot], sizeof soft_plateau[1]);
+    for (int i = 0; i < t.tones; i++) {
+        CHECK(row_mid[i].i == row_plateau[i].i && row_mid[i].q == row_plateau[i].q);
+        CHECK(soft_mid[0][i] == soft_plateau[0][i] && soft_mid[1][i] == soft_plateau[1][i]);
+    }
+
+    /* A doubted symbol is scaled with its borders/limit, so transformed samples are reduced too. */
+    memcpy(buf, src, sizeof buf);
+    memcpy(&st, &seeded, sizeof st);
+    st.was = 0u;
+    ar8030_burst_symbol_eq(&t, &st, k, buf);
+    CHECK(soft_energy(&st, k) > 0);
+    m_doubt = mag16(buf[pilot]);
+
+    memcpy(buf, src, sizeof buf);
+    memcpy(&st, &seeded, sizeof st);
+    st.was = size;
+    ar8030_burst_symbol_eq(&t, &st, k, buf);
+    CHECK(soft_energy(&st, k) > 0);
+    m_plateau = mag16(buf[pilot]);
+
+    CHECK(m_doubt < m_plateau);
 }
 
 int main(void) {
     signal(SIGALRM, hang_fail);
     alarm(180);
-    test_plateau_was_rule_on_symbol_eq_path();
+    test_symbol_eq_loud_gate_and_scaling();
     printf("ar8030_burst_symbol_eq_test: ok\n");
     return 0;
 }

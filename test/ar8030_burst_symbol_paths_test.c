@@ -37,30 +37,39 @@ static void test_follow_rejects_weak_pilots(void) {
     static ar8030_burst_tables t;
     static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES], h_before[AR8030_BURST_TONES];
     static uint8_t sent[2 * WORDS][L];
-    static ar8030_burst_state st;
+    static ar8030_burst_state st_seed, st;
     uint32_t turns[FPVOS_BURST_TURN_WORDS];
     ar8030_ci16 dc[2];
     const int32_t w[2][2] = { { 16384, 0 }, { 0, 0 } };
-    int changed = 0;
+    int changed_control = 0, changed_weak = 0;
     int sym0;
 
     CHECK(ar8030_burst_tables_make(&t, 2) == 0);
     sym0 = LEAD + 8 + t.fft / 32;
     CHECK(burst_test_make(&t, 6, 0, 30.0, 0.0, 300.0, 77u, x, sent) > LEAD);
     burst_test_turns(0.0, 300.0, w, t.symbol, turns, dc);
-    memset(&st, 0, sizeof st);
+    memset(&st_seed, 0, sizeof st_seed);
     for (int k = 0; k < 3; k++) {
         ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + k * t.symbol, row);
-        ar8030_burst_symbol(&t, &st, turns, k, row);
+        ar8030_burst_symbol(&t, &st_seed, turns, k, row);
     }
-    memcpy(h_before, st.h, sizeof h_before);
+    memcpy(h_before, st_seed.h, sizeof h_before);
+    CHECK(st_seed.num[FPVOS_BURST_DUE] > 0);
+
+    memcpy(&st, &st_seed, sizeof st);
     st.follow = 1;
-    CHECK(st.num[FPVOS_BURST_DUE] > 0);
+    ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + 3 * t.symbol, row);
+    ar8030_burst_symbol(&t, &st, turns, 3, row);
+    for (int i = 0; i < t.tones; i++) changed_control += st.h[i].i != h_before[i].i || st.h[i].q != h_before[i].q;
+    CHECK(changed_control > 0);
+
+    memcpy(&st, &st_seed, sizeof st);
+    st.follow = 1;
     st.num[FPVOS_BURST_DUE] *= 16; /* force weak-pilot gate: size < (due/2)^2 */
     ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + 3 * t.symbol, row);
     ar8030_burst_symbol(&t, &st, turns, 3, row);
-    for (int i = 0; i < t.tones; i++) changed += st.h[i].i != h_before[i].i || st.h[i].q != h_before[i].q;
-    CHECK(changed == 0);
+    for (int i = 0; i < t.tones; i++) changed_weak += st.h[i].i != h_before[i].i || st.h[i].q != h_before[i].q;
+    CHECK(changed_weak == 0);
 }
 
 /* Symbol index d wraps into soft[slot]: d=12 overwrites slot 0. */

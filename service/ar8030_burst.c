@@ -462,12 +462,12 @@ void ar8030_burst_symbol_eq(const ar8030_burst_tables *t, ar8030_burst_state *st
     uint32_t scaled = shift < 9 ? size >> (9 - shift) : size << (shift - 9);
     const uint32_t before = d ? st->was : 0u;
     st->was = size;
-    const int doubt = (int32_t)(size >> 1) >= num[FPVOS_BURST_DUE] * num[FPVOS_BURST_DUE] && size > before;
+    const int doubt = (int32_t)(size >> 1) >= num[FPVOS_BURST_DUE] * num[FPVOS_BURST_DUE] && (size >> 1) >= before;
+    if (doubt) scaled >>= 3, shift -= 3;
     for (; scaled >> 15; scaled >>= 1) shift--;
     const int left = shift - twice;
     const int32_t q = (int32_t)scaled;
     int32_t f = q * num[FPVOS_BURST_LESS] >> 15, limit = q * AR8030_SOFT_LIMIT >> 15;
-    if (doubt) f >>= 3, limit >>= 3;
     for (int i = 0; i < n; i++) {
         const ar8030_ci16 z = mulc16(x[i], by);
         x[i].i = left < 0 ? (int16_t)(z.i >> -left) : low16((int32_t)((uint32_t)z.i << left));

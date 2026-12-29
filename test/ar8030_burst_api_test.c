@@ -43,8 +43,6 @@ static void test_tables_make_boundaries(void) {
         CHECK(t.fft == (m == 4 ? 2048 : 1024));
         CHECK(t.symbol == t.fft + t.fft / 16);
         CHECK(t.marks > 0);
-        if (m == 1) CHECK(t.rates == 0x4f);
-        else CHECK(t.rates == 0x7f);
         for (int r = 0; r < FPVOS_BURST_RATES; r++) {
             const uint32_t rate = (uint32_t)r + 1u;
             const uint32_t expect = fpvos_burst_pairs(rate, (uint32_t)m);

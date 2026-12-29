@@ -275,8 +275,9 @@ static void test_loud_step_regression(void) {
             if (k[i].expect_zero) {
                 CHECK(wrong == 0);
             } else {
-                /* A 3x step may or may not decode fully depending on channel/noise realization, but must not wipe the burst. */
+                /* A 3x step may or may not decode fully depending on channel/noise realization, but must not wipe both halves. */
                 CHECK(wrong < 2 * words);
+                CHECK(halves[0] < words || halves[1] < words);
             }
         }
     }
@@ -295,16 +296,19 @@ static void test_pilot_sum_tracked_after_wipe(void) {
     burst_test_turns(-0.4 / g_tab.fft, 450.0, w, g_tab.symbol, turns, dc);
     memset(&st, 0, sizeof st);
     st.follow = 1;
-    int32_t sum_before = 0, sum_after = 0;
+    int32_t sum_before = 0, sum_wiped = 0, sum_after = 0;
     for (int k = 0; k < 27; k++) {
         ar8030_burst_row(&g_tab, turns, dc, (const ar8030_ci16 (*)[2])x + LEAD + 8 + g_tab.fft / 32 + k * g_tab.symbol, row);
         ar8030_burst_symbol(&g_tab, &st, turns, k, row);
         if (k == 7) sum_before = st.num[FPVOS_BURST_SUMS + 4 * 4 + 0] + st.num[FPVOS_BURST_SUMS + 4 * 4 + 1];
-        if (k == 12) sum_after = st.num[FPVOS_BURST_SUMS + 4 * 9 + 0] + st.num[FPVOS_BURST_SUMS + 4 * 9 + 1];
+        if (k == 8) sum_wiped = st.num[FPVOS_BURST_SUMS + 4 * 5 + 0] + st.num[FPVOS_BURST_SUMS + 4 * 5 + 1];
+        if (k == 9) sum_after = st.num[FPVOS_BURST_SUMS + 4 * 6 + 0] + st.num[FPVOS_BURST_SUMS + 4 * 6 + 1];
     }
     CHECK(sum_before != 0);
+    CHECK(abs(sum_wiped) < abs(sum_before) / 16);
     CHECK(abs(sum_after) > abs(sum_before) / 8);
-    printf("pilot sums recover after wiped symbol: before=%d after=%d\n", sum_before, sum_after);
+    CHECK(abs(sum_after) > 8 * abs(sum_wiped));
+    printf("pilot sums around wiped symbol: before=%d wiped=%d after=%d\n", sum_before, sum_wiped, sum_after);
 }
 
 static void test_follow_off_leaves_channel_stale(void) {

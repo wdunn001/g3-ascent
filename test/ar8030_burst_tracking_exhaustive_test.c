@@ -87,9 +87,25 @@ static void test_loud_step_reduces_weight_not_pilots(void) {
     ar8030_ci16 dc[2];
     const int32_t w[2][2] = { { (int32_t)(16000 * 0.6), 0 }, { (int32_t)(16000 * 0.4 * 0.17), (int32_t)(-16000 * 0.4 * 0.985) } };
     const double carrier = -44.4;
-    int32_t e_quiet = 0, e_loud = 0;
+    int32_t e_control = 0, e_loud = 0;
+    const int d_loud = 6, sL = d_loud % FPVOS_BURST_HALF;
+    int sym0;
 
     CHECK(ar8030_burst_tables_make(&t, 2) == 0);
+    sym0 = LEAD + 8 + t.fft / 32;
+    burst_test_louder = 1.0;
+    burst_test_from = LEAD + (int)((3.0 + 5.5) * t.symbol);
+    CHECK(burst_test_make(&t, 6, 1, 14.0, carrier, 200.0, 31u, x, sent) > LEAD);
+    burst_test_louder = 1.0;
+    burst_test_from = 0;
+    burst_test_turns(carrier / t.fft, 200.0, w, t.symbol, turns, dc);
+    memset(&st, 0, sizeof st);
+    for (int k = 0; k < 10; k++) {
+        ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + k * t.symbol, row);
+        ar8030_burst_symbol(&t, &st, turns, k, row);
+    }
+    for (int i = 0; i < t.tones; i++) e_control += abs(st.soft[0][sL][i]) + abs(st.soft[1][sL][i]);
+
     burst_test_louder = 3.0;
     burst_test_from = LEAD + (int)((3.0 + 5.5) * t.symbol);
     CHECK(burst_test_make(&t, 6, 1, 14.0, carrier, 200.0, 31u, x, sent) > LEAD);
@@ -97,20 +113,17 @@ static void test_loud_step_reduces_weight_not_pilots(void) {
     burst_test_from = 0;
     burst_test_turns(carrier / t.fft, 200.0, w, t.symbol, turns, dc);
     memset(&st, 0, sizeof st);
-    const int sym0 = LEAD + 8 + t.fft / 32;
     for (int k = 0; k < 10; k++) {
         ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + k * t.symbol, row);
         ar8030_burst_symbol(&t, &st, turns, k, row);
     }
-    const int d_quiet = 4, d_loud = 6, sQ = d_quiet % FPVOS_BURST_HALF, sL = d_loud % FPVOS_BURST_HALF;
     for (int i = 0; i < t.tones; i++) {
-        e_quiet += abs(st.soft[0][sQ][i]) + abs(st.soft[1][sQ][i]);
         e_loud += abs(st.soft[0][sL][i]) + abs(st.soft[1][sL][i]);
     }
     CHECK(st.num[FPVOS_BURST_SUMS + 4 * d_loud + 0] != 0 || st.num[FPVOS_BURST_SUMS + 4 * d_loud + 1] != 0);
-    CHECK(e_loud > 0 && e_quiet > 0);
-    CHECK(e_loud < e_quiet * 2);
-    printf("loud-step soft energy sym4=%d sym6=%d\n", e_quiet, e_loud);
+    CHECK(e_loud > 0 && e_control > 0);
+    CHECK(e_loud < e_control);
+    printf("loud-step soft energy control=%d loud=%d\n", e_control, e_loud);
 }
 
 /* Single muted data symbol (burst_test_moving gone>=0): burst continues; second half decodes. */
