@@ -53,7 +53,9 @@ python3 test/bench_eval.py --serial SERIAL --tg-dir /path/to/tinkerglass        
 python3 test/bench_eval.py --attach --serial SERIAL --tg-dir /path/to/tinkerglass # check running goggles UI session + live 1080p frames
 ```
 
-- Live TX uses stock-calibrated power limits, live `scp.img` thermal protection, cold-switching RFC order, and PA-OFF
+- **Live TX is refused at present**: nothing measures the amplifiers' temperatures while our radio programs run ([tx_power_and_cal.md](tx_power_and_cal.md), 3).
+  `fpvos_view tx-safe temps` shows it without transmitting.
+- Live TX uses stock-calibrated power limits, thermal protection, cold-switching RFC order, and PA-OFF
   internal-loopback TX IQMC/LO calibration ([tx_power_and_cal.md](tx_power_and_cal.md)); `--region=auto|ce|fcc|0..14`,
   `--tx-power=DBM`, `--tx-cap=DBM`, and `--no-tx-cal` override the defaults.
 

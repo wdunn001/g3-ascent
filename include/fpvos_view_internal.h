@@ -12,6 +12,10 @@
 
 extern volatile sig_atomic_t g_stop;
 
+/* It ends all threads, and any of them may set it, a signal handler too */
+static inline int fpvos_stopped(void) { return __atomic_load_n(&g_stop, __ATOMIC_ACQUIRE); }
+static inline void fpvos_stop(void) { __atomic_store_n(&g_stop, 1, __ATOMIC_RELEASE); }
+
 /* Load an asset (TG mod assets dir) into a malloc'd buffer; NULL on failure. */
 uint8_t *load_asset_file(const char *rel_name, size_t max_len, size_t *out_len);
 /* Our M7 firmware images, malloc'd; NULL on failure. */

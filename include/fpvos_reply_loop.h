@@ -435,7 +435,9 @@ static inline const uint32_t *fpvos_loop_turn(fpvos_reply_loop *l, uint32_t n, u
 
 /* The parts of a request for the power that the next reply can take, bit i: part i; 0: none. Only where nothing is said of the rate (`rate`) */
 static inline uint32_t fpvos_loop_pwr_parts(fpvos_reply_loop *l, const uint32_t *rate, uint32_t command) {
-    const uint32_t parts = 1u | l->pwr_level << 1;
+    /* The header's check is not quite a CRC (open8030_crc8_step(): nothing for 248 and more), so for 13 and 29 dBm the parts do not add up to a
+     * request, and the air unit would drop it. 12 and 28 are asked for instead: 1 dB less, never more */
+    const uint32_t level = (l->pwr_level & 15u) == 13u ? l->pwr_level - 1u : l->pwr_level, parts = 1u | level << 1;
     if (!l->pwr_left || rate || l->have_pwr[command] != (1u << FPVOS_SAY_PWR_PARTS) - 1u) return 0u;
     l->pwr_left--;
     return parts;

@@ -47,6 +47,8 @@ static void clear_mbox(void)
     for (size_t i = 0u; i < sizeof(g_mbox); i++) p[i] = 0u;
     volatile uint8_t *q = (volatile uint8_t *)&g_tx_tlm;
     for (size_t i = 0u; i < sizeof(g_tx_tlm); i++) q[i] = 0u;
+    volatile uint8_t *t = (volatile uint8_t *)&g_temps;
+    for (size_t i = 0u; i < sizeof(g_temps); i++) t[i] = 0u;
 }
 
 static void sync_gain_mbox(void)
@@ -410,7 +412,7 @@ int main(void)
     /* Cold-boot AFE 247 MHz PLL + 4x RX ADC + 780 MHz DSP PLL + RF GPIO reset
      * (matches silicon-verified l1c_ofdm.c cold boot; MEASURE_RC/BB_TIMER_0/TXDFE2 run on first TUNE). */
     g_mbox.afe_locked = (uint32_t)rfic_init_afe_clocks();
-    tx_read_scp_temps();
+    tx_read_temps();
     tx_publish_tlm(&g_tx_tlm);
 
     cm7_dmb();

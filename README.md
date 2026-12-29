@@ -51,6 +51,9 @@ ln -s /path/to/tinkerglass-mod-fpvos mods-external/fpvos
 
 ## Safety
 
+- **The transmitter is off for now, so there is no video link.** The limits for its temperature acted on values left over from DJI's
+  firmware, not on readings. It stays off until something measures them: [why, and what is missing](docs/tx_power_and_cal.md#3-thermal-protection--duty-cycle-guard).
+  Do not transmit with an earlier build.
 - **Zero writes to `/system` or `/vendor`.** Our AP, L1C and DSP firmware is loaded
   into volatile radio RAM only; exiting fpvOS or power-cycling
   restores DJI's stock O4 radio firmware.

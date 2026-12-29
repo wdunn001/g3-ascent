@@ -126,8 +126,41 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen \
   service/open8030_mac.c service/open8030_dev.c service/s2_loader.c service/fpvos_tx_cal.c \
   test/fpvos_txlimits_test.c -lm -lpthread -o /tmp/fpvos_txlimits_test
 /tmp/fpvos_txlimits_test
+# The L1C program itself, with memory where its registers are: nothing is transmitted without live temperatures
+cc -std=c11 -O1 -no-pie -fno-pie -Wall -Wextra -Werror -Iinclude -Igen test/fpvos_l1c_temps_test.c -o /tmp/fpvos_l1c_temps_test
+timeout 60 /tmp/fpvos_l1c_temps_test
+# The receiver on simulated air (test/sitl; the rest of it needs the air unit's sources): carriers off by 10 ppm, every width and rate, replies
+cc -std=c11 -D_GNU_SOURCE -O2 -no-pie -fno-pie -Wall -Wextra -Werror -Iinclude -Igen -Itest/sitl \
+  test/sitl/phy_test.c test/sitl/phy_dl.c test/sitl/phy_ul.c test/sitl/chan.c test/sitl/sim.c \
+  service/fpvos_rx.c service/ar8030_stream.c service/ar8030_burst.c service/ar8030_rx_wide.c service/ar8030_dsp_rx.c \
+  service/ar8030_ldpc.c service/fpvos_reply.c service/open8030_mac.c service/ar8030_osd.c service/open8030_dev.c \
+  service/ar8030_tx.c -lm -o /tmp/sitl_phy_test
+/tmp/sitl_phy_test
 # Which bridge commands may be sent again
 cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_bridge_cmd_test.c -o /tmp/fpvos_bridge_cmd_test
 /tmp/fpvos_bridge_cmd_test
 # The bench kit's scripts, with stand-ins for adb, tg, ssh and docker
 bash test/bench_scripts_test.sh
+# Host tests of single modules
+bash test/lane-a-test-mac.sh
+bash test/lane-a-test-dev.sh
+bash test/lane-a-test-ldpc.sh
+bash test/lane-a-test-stream.sh
+bash test/lane-a-test-osd.sh
+bash test/lane-a-test-dsprx.sh
+bash test/lane-a-test-wide.sh
+bash test/lane-a-test-burst.sh
+bash test/lane-a-test-reply.sh
+bash test/lane-a-test-air.sh
+# Join option and pair file parsers under ASan and UBSan
+bash test/lane-a-fuzz-join.sh
+# Error paths of the services, with injected failures
+bash test/lane-a-leaks.sh
+# The video record framer, fuzzed under ASan and UBSan
+bash test/lane-a-fuzz-rec.sh
+# Radio bridge answers and stream slots over a fake USB device
+bash test/lane-a-fuzz-usb.sh
+# The session: settings, data files and command line under ASan and UBSan
+bash test/lane-a-fuzz-session.sh
+# The join command with all its threads, the ring and sample queue between two of them, and the session's supervisor, under TSan
+bash test/lane-a-tsan.sh
