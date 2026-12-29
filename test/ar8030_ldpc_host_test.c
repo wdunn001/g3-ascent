@@ -255,19 +255,20 @@ static void test_decode_llr_clamp_and_hard(void) {
     assert(ar8030_ldpc_decode_word(llr, NULL, 4, dec, NULL) == 0);
     assert(!memcmp(dec, cw, sizeof cw));
 
-    /* Hard decision follows sign of llr_in before clamp; +0 decodes as 0. */
-    memset(llr, 0, sizeof llr);
-    llr[10] = INT16_MAX;
-    llr[11] = INT16_MIN;
+    /* Hard decision uses sign of llr_in before clamp (+0 -> 0, -1 -> 1). Pick info so
+     * those hard bits match a valid codeword and the decoder early-exits without flips. */
     memset(info, 0, sizeof info);
+    info[11] = 1u;
     ar8030_ldpc_encode_word(info, cw);
+    assert(cw[10] == 0u && cw[11] == 1u);
     llr_from_bits(cw, llr, 20);
     llr[10] = 0;
     llr[11] = -1;
-    int flips = 0;
+    int flips = -1;
     assert(ar8030_ldpc_decode_word(llr, NULL, 0, dec, &flips) == 0);
-    assert(dec[10] == 0);
-    assert(dec[11] == 1);
+    assert(flips == 0);
+    assert(dec[10] == 0 && dec[11] == 1);
+    assert(!memcmp(dec, cw, sizeof cw));
 }
 
 static void test_decode_null_flips(void) {
@@ -322,12 +323,25 @@ static void test_interleaver_maps(void) {
     assert(ar8030_interleaver(4, at) == 0);
 }
 
+static void wide_map_bijection(int mhz, int mcs, int words) {
+    static uint32_t at[AR8030_WORDS_WIDE * L];
+    static uint8_t seen[AR8030_WORDS_WIDE * L];
+    const int n = words * L;
+    assert(ar8030_interleaver_wide(mhz, mcs, at) == words);
+    memset(seen, 0, (size_t)n);
+    for (int i = 0; i < n; i++) {
+        assert(at[i] < (uint32_t)n && !seen[at[i]]);
+        seen[at[i]] = 1u;
+    }
+}
+
 static void test_interleaver_wide_edges(void) {
-    static uint32_t at[AR8030_LDPC_MAX_WORDS * L];
+    static uint32_t at[AR8030_WORDS_WIDE * L];
     assert(ar8030_interleaver_wide(15, 0, at) == 0);
     assert(ar8030_interleaver_wide(10, 4, at) == 0);
-    assert(ar8030_interleaver_wide(10, -1, at) == 1);
-    assert(ar8030_interleaver_wide(20, 0, at) == 8);
+    /* Wide burst word counts follow ar8030_rates_wide / fpvos_burst pairing: MCS -1 is 2 words at 10 MHz, not the narrow 1. */
+    wide_map_bijection(10, -1, 2);
+    wide_map_bijection(20, 0, 8);
     assert(ar8030_interleaver_wide(40, 10, at) == 48);
 }
 
