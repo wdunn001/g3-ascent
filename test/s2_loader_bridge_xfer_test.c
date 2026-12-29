@@ -83,6 +83,9 @@ static int test_close(int fd) { return fd == FAKE_USB_FD ? 0 : close(fd); }
 
 static uint32_t rsp_len(void) {
     if (g_req.cmd == FPVS_CMD_TUNE_5G) return (uint32_t)sizeof g_tune_words;
+    if (g_req.cmd == FPVS_CMD_DSP_CTL) return 64u;
+    if (g_req.cmd == FPVS_CMD_L1C_STAT) return 128u;
+    if (g_req.cmd == FPVS_CMD_TX_INFO) return 44u;
     if (g_req.cmd == FPVS_CMD_SCHED_CTL) return 80u;
     if (g_req.cmd == FPVS_CMD_RDSHM) return g_req.a1;
     if (g_req.cmd == FPVS_CMD_WRSHM) return 0u;
@@ -228,6 +231,8 @@ static void sim_zero(void) {
     g_bulk_out_fail_once = 0;
     g_wrshm_short_once = 0;
     g_wrshm_short_n = 0;
+    g_bridge_stale_ms = 0;
+    g_mono_us = 0u;
     memset(g_shm, 0, sizeof g_shm);
     memset(g_tune_words, 0, sizeof g_tune_words);
 }

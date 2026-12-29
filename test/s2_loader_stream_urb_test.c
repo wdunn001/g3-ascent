@@ -213,7 +213,6 @@ static void build_short_wire_slot(void) {
     wr_le32(g_wire_slot + 28u, S2_FIQ_WORDS_BYTES);
     memset(g_wire_slot + S2_WIRE_WORDS_TLM, 0x7a, S2_WIRE_TLM_BYTES);
     wr_le32(g_wire_slot + S2_WIRE_WORDS - 4u, 0xcafebabeu);
-    g_wire_slot[S2_FIQ_TLM_OFF] = 0;
 }
 
 static int g_cb_slots;
