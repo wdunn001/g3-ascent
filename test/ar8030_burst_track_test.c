@@ -10,9 +10,16 @@
 
 #include <assert.h>
 #include <math.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+static void hang_fail(int sig) {
+    (void)sig;
+    _exit(124);
+}
 
 enum { L = AR8030_LDPC_N, LEAD = 2048, LEN = LEAD + 27 * 2176 + 512, WORDS = AR8030_BURST_WORDS, PACKED = FPVOS_BURST_PAIRS * 7 * 64 };
 
@@ -329,6 +336,8 @@ static void test_follow_off_leaves_channel_stale(void) {
 }
 
 int main(void) {
+    signal(SIGALRM, hang_fail);
+    alarm(180);
     test_follow_vs_fixed();
     test_deep_fade_reacquire();
     test_second_half_after_early_loss();

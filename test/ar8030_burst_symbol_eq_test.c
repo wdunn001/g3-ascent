@@ -9,9 +9,16 @@
 #include "ar8030_burst.h"
 #include "ar8030_rx_wide.h"
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+static void hang_fail(int sig) {
+    (void)sig;
+    _exit(124);
+}
 
 enum { L = AR8030_LDPC_N, LEAD = 2048, LEN = LEAD + 27 * 2176 + 512, WORDS = AR8030_BURST_WORDS };
 
@@ -70,8 +77,9 @@ static void test_plateau_was_rule_on_symbol_eq_path(void) {
     CHECK(st.num[FPVOS_BURST_RATE] > 0);
     for (int i = 0; i < t.tones; i++) CHECK(st.power[i] > 0);
 
+    /* Quiet row must stay below 2*DUE^2; loud row must clear DUE^2 after the /2 in the gate (scale 2 was not enough). */
     loud_eq_row(&t, k, 1, quiet_src);
-    loud_eq_row(&t, k, 2, loud_src);
+    loud_eq_row(&t, k, 4, loud_src);
 
     memcpy(buf, quiet_src, sizeof buf);
     memset(&st.soft[0][0][0], 0, sizeof st.soft);
@@ -102,6 +110,8 @@ static void test_plateau_was_rule_on_symbol_eq_path(void) {
 }
 
 int main(void) {
+    signal(SIGALRM, hang_fail);
+    alarm(180);
     test_plateau_was_rule_on_symbol_eq_path();
     printf("ar8030_burst_symbol_eq_test: ok\n");
     return 0;

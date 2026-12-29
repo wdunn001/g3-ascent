@@ -10,10 +10,17 @@
 #include "fpvos_bins_sched.h"
 
 #include <assert.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+static void hang_fail(int sig) {
+    (void)sig;
+    _exit(124);
+}
 
 #define CHECK(c)                                                                                   \
     do {                                                                                           \
@@ -212,6 +219,8 @@ static void test_sym0_sure_boundary(void) {
 }
 
 int main(void) {
+    signal(SIGALRM, hang_fail);
+    alarm(180);
     test_tables_make_boundaries();
     test_burst_cell_invariants();
     test_sym0_row();

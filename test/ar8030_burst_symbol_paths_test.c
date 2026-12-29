@@ -7,9 +7,16 @@
 #include "ar8030_burst.h"
 #include "ar8030_rx_wide.h"
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+static void hang_fail(int sig) {
+    (void)sig;
+    _exit(124);
+}
 
 enum { L = AR8030_LDPC_N, LEAD = 2048, LEN = LEAD + 27 * 2176 + 512, WORDS = AR8030_BURST_WORDS };
 
@@ -88,6 +95,8 @@ static void test_soft_slot_wrap(void) {
 }
 
 int main(void) {
+    signal(SIGALRM, hang_fail);
+    alarm(180);
     test_follow_rejects_weak_pilots();
     test_soft_slot_wrap();
     printf("ar8030_burst_symbol_paths_test: ok\n");

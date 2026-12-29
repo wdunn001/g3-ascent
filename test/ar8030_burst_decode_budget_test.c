@@ -8,9 +8,16 @@
 #include "ar8030_rx_wide.h"
 #include "fpvos_burst.h"
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+static void hang_fail(int sig) {
+    (void)sig;
+    _exit(124);
+}
 
 enum { L = AR8030_LDPC_N, LEAD = 2048, LEN = LEAD + 27 * 2176 + 512, WORDS = AR8030_BURST_WORDS, PACKED = FPVOS_BURST_PAIRS * 7 * 64 };
 
@@ -44,6 +51,24 @@ static void fill_soft_guess(ar8030_burst_state *st, const ar8030_burst_tables *t
             for (int i = 0; i < t->tones; i++)
                 st->soft[plane][s][i] =
                     (int16_t)(((seed + (unsigned)(plane * 97 + s * 31 + i * 7)) * 2654435761u >> 16) % 4001u - 2000);
+}
+
+static int syndrome_fails_before_decode(const ar8030_burst_tables *t, const ar8030_burst_state *st, int half) {
+    const int rate_1 = st->num[FPVOS_BURST_RATE];
+    const ar8030_ldpc_rate code = k_dsp_rate[rate_1].code;
+    const int pairs = (int)fpvos_burst_pairs((uint32_t)rate_1, (uint32_t)t->m);
+    int16_t llr[2][AR8030_LDPC_N];
+    uint8_t word[2][AR8030_LDPC_N];
+    int fails = 0;
+    for (int p = 0; p < pairs; p++) {
+        (void)half;
+        ar8030_burst_llr(t, st, p, llr);
+        for (int v = 0; v < 2; v++) {
+            for (int i = 0; i < AR8030_LDPC_N; i++) word[v][i] = (uint8_t)(llr[v][i] < 0);
+            fails += ar8030_ldpc_syndrome_at(code, word[v], NULL, NULL);
+        }
+    }
+    return fails;
 }
 
 static int both_words_above_hopeless(const ar8030_burst_tables *t, ar8030_burst_state *st, int rate_1) {
@@ -112,7 +137,8 @@ static void test_decode_uses_passes_on_clean_burst(void) {
     int took_sum = 0;
 
     CHECK(ar8030_burst_tables_make(&t, 4) == 0);
-    CHECK(burst_test_make(&t, 8, 0, 32.0, -22.0, 500.0, 901u, x, sent) > LEAD);
+    /* High SNR often yields syndrome-clean soft bits before LDPC; need a little noise so passes run. */
+    CHECK(burst_test_make(&t, 8, 0, 17.0, -22.0, 500.0, 901u, x, sent) > LEAD);
     burst_test_turns(-22.0 / t.fft, 500.0, w, t.symbol, turns, dc);
     memset(&st, 0, sizeof st);
     st.follow = 1;
@@ -123,6 +149,7 @@ static void test_decode_uses_passes_on_clean_burst(void) {
         if (k != 14 && k != 26) continue;
         const int half = k == 26;
         const int pairs = (int)fpvos_burst_pairs((uint32_t)st.num[FPVOS_BURST_RATE], 4u);
+        CHECK(syndrome_fails_before_decode(&t, &st, half) > 0);
         CHECK(ar8030_burst_decode(&t, &st, half, 12 * pairs, head, packed) == 0);
         for (int p = 0; p < pairs; p++) took_sum += (int)fpvos_burst_took(head[FPVOS_BURST_H_FAILS + p]);
     }
@@ -139,7 +166,7 @@ static void test_decode_zero_passes_leaves_words_wrong_on_noisy_soft(void) {
     ar8030_ci16 dc[2];
 
     CHECK(ar8030_burst_tables_make(&t, 4) == 0);
-    CHECK(burst_test_make(&t, 8, 0, 32.0, -22.0, 500.0, 902u, x, sent) > LEAD);
+    CHECK(burst_test_make(&t, 8, 0, 17.0, -22.0, 500.0, 902u, x, sent) > LEAD);
     burst_test_turns(-22.0 / t.fft, 500.0, w, t.symbol, turns, dc);
     memset(&st, 0, sizeof st);
     st.follow = 1;
@@ -148,7 +175,8 @@ static void test_decode_zero_passes_leaves_words_wrong_on_noisy_soft(void) {
         ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + k * t.symbol, row);
         ar8030_burst_symbol(&t, &st, turns, k, row);
     }
-    const int pairs = (int)fpvos_burst_pairs(2u, 4u);
+    const int pairs = (int)fpvos_burst_pairs((uint32_t)st.num[FPVOS_BURST_RATE], 4u);
+    CHECK(syndrome_fails_before_decode(&t, &st, 0) > 0);
     memset(head, 0, sizeof head);
     const int left = ar8030_burst_decode(&t, &st, 0, 0, head, packed);
     CHECK(left == 2 * pairs);
@@ -156,6 +184,8 @@ static void test_decode_zero_passes_leaves_words_wrong_on_noisy_soft(void) {
 }
 
 int main(void) {
+    signal(SIGALRM, hang_fail);
+    alarm(180);
     test_fpvos_burst_follows_contract();
     test_decode_skips_ldpc_when_hopeless();
     test_decode_uses_passes_on_clean_burst();

@@ -4,9 +4,16 @@
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+static void hang_fail(int sig) {
+    (void)sig;
+    _exit(124);
+}
 
 #include "ar8030_burst.h"
 #include "ar8030_rx_wide.h"
@@ -130,6 +137,8 @@ static void test_wiped_symbols(void) {
 }
 
 int main(void) {
+    signal(SIGALRM, hang_fail);
+    alarm(180);
     test_moving_follow_recovers_payload();
     test_wiped_symbols();
     printf("ar8030_burst_loss_regress_test: ok\n");
