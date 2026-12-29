@@ -154,7 +154,7 @@ _Static_assert(offsetof(struct fpvos_l1c_mbox, rx_power) == 0xb0u, "rx_power off
 _Static_assert(offsetof(struct fpvos_l1c_mbox, door2_en) == 0xc0u, "door2_en offset");
 _Static_assert(sizeof(struct fpvos_l1c_mbox) <= 0x100u, "mailbox fits 256 B DTCM header");
 
-/* Extended TX power solver, live SCP thermal, calibration, and duty-cycle telemetry
+/* Extended TX power solver, temperatures, calibration, and duty-cycle telemetry
  * published at L1C DTCM 0x20000100 (AP global 0x71200100). */
 struct fpvos_l1c_tx_tlm {
     uint32_t magic;         /* +0x00: FPVOS_L1C_TX_TLM_MAGIC ('TXP1') */

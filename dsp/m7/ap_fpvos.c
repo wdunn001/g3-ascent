@@ -31,6 +31,7 @@
 #include "../../include/fpvos_rx_gain.h"
 #include "../../include/fpvos_search.h"
 #include "../../include/fpvos_track.h"
+#include "../../include/fpvos_tx_live.h"
 #include "../../include/fpvos_tx_sched.h"
 #include "../../include/fpvos_wide.h"
 
@@ -2827,7 +2828,8 @@ static void handle_fpvs_cmd(const struct fpvs_req *req) {
                      (addr >= (uint32_t)TG_S2DSP_DSP_BURST_BASE && addr <= (uint32_t)TG_S2DSP_DSP_BURST_OUT_BASE - len) ||
                      (addr >= (uint32_t)TG_S2DSP_DSP_BURST_THIN_BASE && addr <= (uint32_t)TG_S2DSP_DSP_BURST_THIN_BASE + 4u * FPVOS_BURST_THIN_ALL - len) ||
                      (addr >= (uint32_t)TG_S2DSP_DSP_MAPS2_BASE &&
-                      addr <= (uint32_t)TG_S2DSP_DSP_MAPS2_BASE + 0x10000u - len);
+                      addr <= (uint32_t)TG_S2DSP_DSP_MAPS2_BASE + 0x10000u - len) ||
+                     (len == 4u && fpvos_stock_temps_at(addr)); /* `tx-safe temps`; nothing of ours reads them */
         if (len == 0u || len > MAX_SHM_XFER || !in_img) {
             send_rsp(CMD_WRITE_SHM, 0xe0000009u, NULL, 0u);
             break;

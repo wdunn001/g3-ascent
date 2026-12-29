@@ -281,8 +281,8 @@ the stock driver on the AP mixes up lengths when a short packet comes right behi
 The L1C fires one slot per cycle from the measured period and anchor (`fpvos_tx_sched.h`) and stops 200 ms after the
 host's last heartbeat. Every RFC program enforces cold-switching order (SPDT moves only while the FEM PA is off; RFIC TX
 turns off before the FEM leaves TX) and ends with TX off (`fpvos_sched_desc_safe()`). Before live TX is permitted, L1C
-validates the goggles' own staged stock calibration tables (`pwr.bin`, `rf_nvram.bin`, `amt.bin`) and live `scp.img` PA/die
-thermistors in volatile RAM, runs the stock Band 3/4/5 power solver (`fpvos_tx_pwr.h`), applies a 100 ms ≤50% duty-cycle
+validates the goggles' own staged stock calibration tables (`pwr.bin`, `rf_nvram.bin`, `amt.bin`) and
+that the temperatures are being measured (at present nothing does, so live TX is refused), runs the stock Band 3/4/5 power solver (`fpvos_tx_pwr.h`), applies a 100 ms ≤50% duty-cycle
 guard and automatic thermal throttle/cutoff, and optionally runs zero-emission PA-OFF internal-loopback TX LO/IQMC
 calibration (`fpvos_tx_cal.c`). Full details and verification steps: [tx_power_and_cal.md](tx_power_and_cal.md). Nothing of
 this is on the CP, which does not run.

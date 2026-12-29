@@ -46,8 +46,8 @@ void fpvos_reply_gold(uint8_t identity, uint32_t at, uint8_t *bits, size_t n) {
     lfsr11(own, k_own, 4);
     lfsr11(common, k_common, 2);
     for (size_t i = 0; i < n; i++) {
-        const uint32_t p = GOLD_AT + at + (uint32_t)i;
-        bits[i] = own[(p - identity) % SIGN_LEN] ^ common[p % SIGN_LEN];
+        const uint64_t p = (uint64_t)GOLD_AT + (uint64_t)at + (uint64_t)i;
+        bits[i] = own[(unsigned)((p - identity) % SIGN_LEN)] ^ common[(unsigned)(p % SIGN_LEN)];
     }
 }
 
