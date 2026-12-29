@@ -1050,8 +1050,6 @@ static void join_ring_when_bad(join_ctx *c, const fpvos_rx_stats *st, uint64_t l
     if (c->ring_waits && n >= 100u && b * 100u >= n * (uint64_t)c->ring_bad) {
         printf("join: %llu of %llu blocks failed in the last second: recording\n", (unsigned long long)b, (unsigned long long)n);
         join_ring_begin(c);
-    } else {
-        join_ring_end(c);
     }
 }
 
@@ -1743,6 +1741,7 @@ static void *join_ctl_worker(void *arg) {
         usleep(50000);
         uint64_t now = join_now_us();
         if (c->ring_path && c->ring_on) {
+            join_ring_end(c); /* here, not once a second: the DSP need not send samples for longer than the ring takes them */
             char stop[512];
             snprintf(stop, sizeof stop, "%s.stop", c->ring_path);
             if (access(stop, F_OK) == 0) join_ring_flush(c, "stop file");
