@@ -171,12 +171,16 @@ static void info_read(ar8030_osd_parser *p, size_t body) {
     a->infos++;
 }
 
+#define HEADER 7u   /* FE A5 sum seq len len type */
+#define REPORT 45u  /* as much of a type-4 or type-5 message as is read */
+
 static int header_sum_ok(const uint8_t *d) { return d[2] == (uint8_t)(d[3] + d[4] + d[5]); }
 
-/* Whether `n` bytes can be the beginning of a type-0x50 message's 7-byte header */
-static int info_begins(const uint8_t *h, size_t n) {
-    return h[0] == 0xfeu && (n < 2u || h[1] == 0xa5u) && (n < 6u || header_sum_ok(h)) && (n < 7u || h[6] == 0x50u);
+/* Whether `n` bytes can be the beginning of a message, and of a type-0x50 one */
+static int message_begins(const uint8_t *h, size_t n) {
+    return h[0] == 0xfeu && (n < 2u || h[1] == 0xa5u) && (n < 6u || header_sum_ok(h));
 }
+static int info_begins(const uint8_t *h, size_t n) { return message_begins(h, n) && (n < HEADER || h[6] == 0x50u); }
 
 /* It is longer than a packet may be: gathered on the side, so that a lost piece costs nothing else. The next one comes 2 s later.
  * The radio fills its packets from a byte stream, so the header may be cut anywhere too. */
@@ -213,58 +217,98 @@ static int msp_piece(ar8030_osd_parser *p, const uint8_t *d, size_t n, size_t wa
     return fresh;
 }
 
+/* One message, of which `d` has the first `n` bytes: at least its header. Returns how many bytes it takes up, which may be more than
+ * `n`, or 2 if it is none that is read here. A report (type 4 or 5) that is cut before its last needed byte is left out: it has no
+ * checksum over its body to tell a wrong rest by, and comes again. */
+static size_t message(ar8030_osd_parser *p, const uint8_t *d, size_t n, int *fresh) {
+    const size_t len = (size_t)((uint32_t)d[4] | ((uint32_t)d[5] << 8)) >> 4;
+    const uint8_t type = d[6];
+    if (type == 5u && len >= 34u && n >= 21u) {
+        int t = (int)(int8_t)d[7];
+        p->air.temp_c = (t == 0 || t == 127) ? AR8030_NO_TEMP : t;
+        p->air.power = (uint16_t)((uint16_t)d[15] | ((uint16_t)d[16] << 8));
+        if (n >= 37u && d[36] != 0u) {
+            float cur = (float)d[36] / 4.0f;
+            p->air.dbm4 = d[36];
+            p->air.dbm = (p->air.dbm != 0.0f) ? (p->air.dbm + (cur - p->air.dbm) / 4.0f) : cur;
+        }
+        const int state = n >= 36u;
+        p->air.low_power = state ? (int8_t)(d[35] & 1u) : (int8_t)-1;
+        p->air.encoder = state ? (int8_t)(d[35] >> 1 & 1u) : (int8_t)-1;
+        p->air.camera_off = state ? (int8_t)(d[35] >> 3 & 1u) : (int8_t)-1;
+        p->air.paused = state ? (int8_t)(d[35] >> 2 & 1u) : (int8_t)-1;
+        if (len >= 39u && n >= REPORT) {
+            p->air.no_picture = d[43];
+            p->air.not_sent = d[44] & 15u;
+        }
+        p->air.count++;
+        return HEADER + len;
+    }
+    if (type == 4u && len >= 16u && n >= 22u) {
+        p->air.low_setting = (int8_t)(d[21] & 1u);
+        p->air.fine_power = d[7] == 'K' && d[8] == 'A' && (d[10] & 0x80u);
+        p->air.p864 = d[7] == 'K' && d[8] == 'A' && (d[10] & 0x40u);
+        p->air.versions++;
+        return HEADER + len;
+    }
+    if (type == 2u && len && (HEADER + len <= n || header_sum_ok(d))) {
+        /* the length counts the type byte: one byte more would put a 0 into every screen longer than one message */
+        *fresh |= msp_piece(p, d + HEADER, n - HEADER, len - 1u);
+        return HEADER + len;
+    }
+    return 2u;
+}
+
+/* Keeps what may be the beginning of a header until the next packet brings the rest */
+static void head_keep(ar8030_osd_parser *p, const uint8_t *h, size_t n) {
+    memmove(p->head, h, n);
+    p->head_len = n;
+}
+
 int ar8030_osd_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
-    if (!p || !d) return 0;
+    if (!p || !d || !n) return 0;
     int fresh = 0;
     size_t i = 0u;
     info_push(p, d, n);
-    if (p->msp_left) {
-        if (n >= 6u && d[0] == 0xfeu && d[1] == 0xa5u && header_sum_ok(d)) p->msp_left = p->msp_len = 0u; /* another message: the rest got lost, and that screen */
-        else {
-            i = p->msp_left < n ? p->msp_left : n;
-            fresh = msp_piece(p, d, n, p->msp_left);
-        }
+    if (n >= 6u && message_begins(d, n)) {
+        if (p->msp_left) p->msp_left = p->msp_len = 0u; /* another message: the rest got lost, and that screen */
+        p->head_len = 0u;
     }
-    while (i + 11u <= n) {
-        if (d[i] != 0xfeu || d[i + 1u] != 0xa5u) {
-            i++;
-            continue;
+    if (p->head_len) { /* the messages that begin in the last packet's end */
+        uint8_t h[HEADER - 1u + REPORT];
+        const size_t have = p->head_len, take = n < REPORT ? n : REPORT, all = have + take;
+        size_t j = 0u;
+        memcpy(h, p->head, have);
+        memcpy(h + have, d, take);
+        p->head_len = 0u;
+        while (j < have) {
+            if (!message_begins(h + j, all - j)) {
+                j++;
+            } else if (all - j < HEADER) {
+                head_keep(p, h + j, all - j);
+                return fresh;
+            } else {
+                j += message(p, h + j, all - j, &fresh);
+            }
         }
-        size_t len = (size_t)((uint32_t)d[i + 4u] | ((uint32_t)d[i + 5u] << 8)) >> 4;
-        uint8_t type = d[i + 6u];
-        if (type == 5u && len >= 34u && i + 21u <= n) {
-            int t = (int)(int8_t)d[i + 7u];
-            p->air.temp_c = (t == 0 || t == 127) ? AR8030_NO_TEMP : t;
-            p->air.power = (uint16_t)((uint16_t)d[i + 15u] | ((uint16_t)d[i + 16u] << 8));
-            if (len >= 31u && i + 37u <= n && d[i + 36u] != 0u) {
-                float cur = (float)d[i + 36u] / 4.0f;
-                p->air.dbm4 = d[i + 36u];
-                p->air.dbm = (p->air.dbm != 0.0f) ? (p->air.dbm + (cur - p->air.dbm) / 4.0f) : cur;
+        i = p->msp_left ? take : j - have < n ? j - have : n;
+    }
+    if (p->msp_left) {
+        const size_t left = p->msp_left;
+        fresh |= msp_piece(p, d + i, n - i, left);
+        i += left < n - i ? left : n - i;
+    }
+    while (i < n) {
+        if (n - i < HEADER) {
+            if (message_begins(d + i, n - i)) {
+                head_keep(p, d + i, n - i);
+                break;
             }
-            p->air.low_power = (len >= 30u && i + 36u <= n) ? (int8_t)(d[i + 35u] & 1u) : (int8_t)-1;
-            const int state = len >= 30u && i + 36u <= n;
-            p->air.encoder = state ? (int8_t)(d[i + 35u] >> 1 & 1u) : (int8_t)-1;
-            p->air.camera_off = state ? (int8_t)(d[i + 35u] >> 3 & 1u) : (int8_t)-1;
-            p->air.paused = state ? (int8_t)(d[i + 35u] >> 2 & 1u) : (int8_t)-1;
-            if (len >= 39u && i + 45u <= n) {
-                p->air.no_picture = d[i + 43u];
-                p->air.not_sent = d[i + 44u] & 15u;
-            }
-            p->air.count++;
-            i += 7u + len;
-        } else if (type == 4u && len >= 16u && i + 22u <= n) {
-            p->air.low_setting = (int8_t)(d[i + 21u] & 1u);
-            p->air.fine_power = d[i + 7u] == 'K' && d[i + 8u] == 'A' && (d[i + 10u] & 0x80u);
-            p->air.p864 = d[i + 7u] == 'K' && d[i + 8u] == 'A' && (d[i + 10u] & 0x40u);
-            p->air.versions++;
-            i += 7u + len;
-        } else if (type == 2u && len && (i + 7u + len <= n || header_sum_ok(d + i))) {
-            /* the length counts the type byte: one byte more would put a 0 into every screen longer than one message */
-            fresh |= msp_piece(p, d + i + 7u, n - i - 7u, len - 1u);
-            if (i + 7u + len > n) break; /* it goes on in the next packet */
-            i += 7u + len;
+            i++;
+        } else if (d[i] != 0xfeu || d[i + 1u] != 0xa5u) {
+            i++;
         } else {
-            i += 2u;
+            i += message(p, d + i, n - i, &fresh);
         }
     }
     return fresh;

@@ -179,24 +179,36 @@ static void test_msp_direction_in(void) {
 /* A type-2 message that goes on in the next packet: its piece of the screen is not lost, and its trailing bytes do not get into
  * the screen's. One behind it in the same push still counts. */
 static void test_type2_split(void) {
-    uint8_t dp[64], msp[96], tel[2][96], wire[192];
+    static const char k_long[] = "A ROW THAT MAKES EACH PIECE LONGER THAN A REPORT IS";
+    uint8_t dp[128], msp[160], tel[2][160], wire[320];
     size_t d = 0u;
     dp[d++] = 0x35u;
     dp[d++] = 0u;
     dp[d++] = 0u;
     d = dp_segment(dp, d, 3u, 4u, 0u, "SPLIT ACROSS PACKETS", 20u);
+    d = dp_segment(dp, d, 5u, 0u, 0u, k_long, sizeof k_long - 1u);
+    d = dp_segment(dp, d, 6u, 0u, 0u, "END", 3u);
     const size_t ml = test_msp_osd_pack(msp, dp, d), half = ml / 2u;
     const size_t t0 = test_tel_type2(tel[0], msp, half), t1 = test_tel_type2(tel[1], msp + half, ml - half);
     memcpy(wire, tel[0], t0);
     memcpy(wire + t0, tel[1], t1);
-    for (size_t cut = 11u; cut < t0 + t1; cut++) {
-        if (cut > t0 && cut < t0 + 11u) continue; /* a header cut this early is still lost */
+    for (size_t cut = 1u; cut < t0 + t1; cut++) {
         ar8030_osd_parser p;
         ar8030_osd_init(&p);
         int fresh = ar8030_osd_push(&p, wire, cut);
         fresh |= ar8030_osd_push(&p, wire + cut, t0 + t1 - cut);
         assert(fresh == 1 && p.screen.count == 1u);
-        assert(p.screen.cell[3][4] == 'S' && p.screen.cell[3][23] == 'S');
+        assert(!memcmp(&p.screen.cell[3][4], "SPLIT ACROSS PACKETS", 20u));
+        assert(!memcmp(p.screen.cell[5], k_long, sizeof k_long - 1u) && p.screen.cell[6][2] == 'D');
+    }
+    for (size_t piece = 1u; piece <= t0 + t1; piece++) {
+        ar8030_osd_parser p;
+        ar8030_osd_init(&p);
+        int fresh = 0;
+        for (size_t at = 0u; at < t0 + t1; at += piece)
+            fresh += ar8030_osd_push(&p, wire + at, t0 + t1 - at < piece ? t0 + t1 - at : piece);
+        assert(fresh == 1 && p.screen.count == 1u);
+        assert(!memcmp(&p.screen.cell[3][4], "SPLIT ACROSS PACKETS", 20u));
     }
     /* the rest got lost and another message comes: none of it goes into the screen */
     ar8030_osd_parser p;
@@ -204,6 +216,40 @@ static void test_type2_split(void) {
     assert(ar8030_osd_push(&p, tel[0], 20u) == 0);
     assert(ar8030_osd_push(&p, tel[0], t0) == 0);
     assert(ar8030_osd_push(&p, tel[1], t1) == 1 && p.screen.cell[3][4] == 'S');
+}
+
+/* Reports whose header is cut within its 7 bytes, behind bytes that look like one: each counts once. A whole message in the
+ * next packet means that the rest of the cut one got lost: only the whole one counts then. */
+static void test_report_header_split(void) {
+    static const uint8_t junk[7] = { 0xfe, 0xa5, 0x01, 0xfe, 0xfe, 0xa5, 0xfe };
+    uint8_t wire[7 + 46 + 23], other[23];
+    memset(wire, 0, sizeof wire);
+    memcpy(wire, junk, sizeof junk);
+    test_fe_a5_hdr(wire + 7, 4u, 39u, 5u);
+    wire[7 + 7] = 33u;
+    wire[7 + 15] = 200u;
+    wire[7 + 35] = 3u;
+    wire[7 + 36] = 80u;
+    wire[7 + 43] = 9u;
+    wire[7 + 44] = 5u;
+    test_fe_a5_hdr(wire + 7 + 46, 5u, 16u, 4u);
+    wire[7 + 46 + 21] = 1u;
+    memset(other, 0, sizeof other);
+    test_fe_a5_hdr(other, 6u, 16u, 4u);
+    for (size_t cut = 7u; cut < 7u + 7u; cut++) {
+        ar8030_osd_parser p;
+        ar8030_osd_init(&p);
+        assert(ar8030_osd_push(&p, wire, cut) == 0 && p.air.count == 0u);
+        assert(ar8030_osd_push(&p, wire + cut, sizeof wire - cut) == 0);
+        assert(p.air.count == 1u && p.air.temp_c == 33 && p.air.power == 200u && p.air.dbm4 == 80u);
+        assert(p.air.low_power == 1 && p.air.encoder == 1 && p.air.no_picture == 9u && p.air.not_sent == 5u);
+        assert(p.air.versions == 1u && p.air.low_setting == 1);
+
+        ar8030_osd_init(&p);
+        assert(ar8030_osd_push(&p, wire, cut) == 0);
+        assert(ar8030_osd_push(&p, other, sizeof other) == 0);
+        assert(p.air.count == 0u && p.air.versions == 1u && p.air.low_setting == 0);
+    }
 }
 
 /* Other messages between the two of one screen: a report behind a stray byte, and an info message in two pieces. All count, and
@@ -294,6 +340,34 @@ static void test_msp_exact_limit(void) {
     assert(p.screen.count == 2u && p.screen.cell[4][0] == 'o' && p.screen.cell[19][0] == 0u);
 }
 
+/* The end of a lost message whose sum happens to fit the next one's first bytes: that next one is read on its own. */
+static void test_held_header_that_fits_the_next(void) {
+    ar8030_osd_parser p;
+    ar8030_osd_init(&p);
+    uint8_t ver[23];
+    memset(ver, 0, sizeof ver);
+    test_fe_a5_hdr(ver, 4u, 16u, 4u);
+    assert(ver[2] == 5u); /* would be the type of a report */
+    static const uint8_t k_held[4] = { 0xfe, 0xa5, (0xfe + 0xa5) & 0xff, 0 };
+    assert(ar8030_osd_push(&p, k_held, sizeof k_held) == 0);
+    assert(ar8030_osd_push(&p, ver, sizeof ver) == 0);
+    assert(p.air.count == 0u && p.air.versions == 1u);
+}
+
+/* What looks like a message inside a type-2 one is part of it. */
+static void test_message_inside_type2(void) {
+    ar8030_osd_parser p;
+    ar8030_osd_init(&p);
+    uint8_t dp[32], msp[64], tel[96], ver[23];
+    memset(ver, 0, sizeof ver);
+    test_fe_a5_hdr(ver, 4u, 16u, 4u);
+    memcpy(dp, "\x35\x00\x00", 3u);
+    const size_t d = dp_segment(dp, 3u, 8u, 0u, 0u, (const char *)ver, sizeof ver);
+    assert(ar8030_osd_push(&p, tel, test_tel_type2(tel, msp, test_msp_osd_pack(msp, dp, d))) == 1);
+    assert(!memcmp(p.screen.cell[8], ver, sizeof ver));
+    assert(p.air.versions == 0u);
+}
+
 static void test_two_screens_one_push(void) {
     ar8030_osd_parser p;
     ar8030_osd_init(&p);
@@ -326,8 +400,11 @@ int main(void) {
     test_msp_oversize_and_resync();
     test_msp_direction_in();
     test_type2_split();
+    test_report_header_split();
     test_other_messages_inside_screen();
     test_type2_bad_header_past_end();
+    test_held_header_that_fits_the_next();
+    test_message_inside_type2();
     test_msp_exact_limit();
     test_two_screens_one_push();
     printf("ar8030_osd_msp_test: OK\n");
