@@ -123,12 +123,21 @@ static void test_reacquire_after_one_muted_symbol(void) {
     memset(&st, 0, sizeof st);
     st.follow = 1;
     const int sym0 = LEAD + 8 + t.fft / 32;
+    const ar8030_ldpc_rate mcs_code = AR8030_LDPC_R34;
+    const int pairs = (int)fpvos_burst_pairs(2u, 4u); /* MCS 8 at m=4 */
+    const int data = L - ar8030_ldpc_checks(mcs_code);
     for (int k = 0; k < 27; k++) {
         ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + k * t.symbol, row);
         ar8030_burst_symbol(&t, &st, turns, k, row);
         if (k != 14 && k != 26) continue;
         const int half = k == 26;
         halves[half] = ar8030_burst_decode(&t, &st, half, 24 * 4, head, packed);
+        if (halves[half] != 0) continue;
+        CHECK(st.num[FPVOS_BURST_RATE] == 2);
+        uint8_t bits[WORDS * L];
+        ar8030_words_bits(packed, mcs_code, pairs, bits);
+        for (int v = 0; v < 2 * pairs; v++)
+            CHECK(memcmp(bits + v * data, sent[half * 2 * pairs + v], (size_t)data) == 0);
     }
     printf("muted sym 6 m=4 MCS=8: first=%d second=%d wrong\n", halves[0], halves[1]);
     CHECK(halves[1] == 0);

@@ -90,7 +90,7 @@ static int run_burst(const run_cfg *cfg, int m, int mcs, double snr_db, double c
         const int this_wrong = ar8030_burst_decode(&g_tab, &st, half, 12 * pairs, head, packed);
         halves[half] = this_wrong;
         wrong += this_wrong;
-        if (wrong) continue;
+        if (this_wrong != 0) continue;
         const int data = L - ar8030_ldpc_checks(code_of(mcs));
         uint8_t bits[WORDS * L];
         ar8030_words_bits(packed, code_of(mcs), pairs, bits);
@@ -119,11 +119,21 @@ static int run_moving(int m, int mcs, double echo, double snr_db, int gone, int 
     burst_test_turns(0.0, 300.0, w, g_tab.symbol, turns, dc);
     memset(&st, 0, sizeof st);
     st.follow = follow;
+    const int mcs_code = code_of(mcs);
+    const int pairs = (int)fpvos_burst_pairs((uint32_t)rate_of(mcs), (uint32_t)m);
+    const int data = L - ar8030_ldpc_checks(mcs_code);
     for (int k = 0; k < 27; k++) {
         ar8030_burst_row(&g_tab, turns, dc, (const ar8030_ci16 (*)[2])x + LEAD + 8 + g_tab.fft / 32 + k * g_tab.symbol, row);
         ar8030_burst_symbol(&g_tab, &st, turns, k, row);
         if (k != 14 && k != 26) continue;
-        wrong += ar8030_burst_decode(&g_tab, &st, k == 26, 24 * m, head, packed);
+        const int half = k == 26;
+        const int this_wrong = ar8030_burst_decode(&g_tab, &st, half, 24 * m, head, packed);
+        wrong += this_wrong;
+        if (this_wrong != 0) continue;
+        uint8_t bits[WORDS * L];
+        ar8030_words_bits(packed, mcs_code, pairs, bits);
+        for (int v = 0; v < 2 * pairs; v++)
+            CHECK(memcmp(bits + v * data, sent[half * 2 * pairs + v], (size_t)data) == 0);
     }
     return wrong;
 }
@@ -159,9 +169,18 @@ static int run_louder_step(int m, int mcs, int which, double loud, double by, do
         ar8030_burst_symbol(&g_tab, &st, turns, k, row);
         if (k != 14 && k != 26) continue;
         const int half = k == 26;
+        const int pairs = (int)fpvos_burst_pairs((uint32_t)rate_of(mcs), (uint32_t)m);
         const int this_wrong = ar8030_burst_decode(&g_tab, &st, half, 24 * m, head, packed);
         halves[half] = this_wrong;
         wrong += this_wrong;
+        if (this_wrong == 0) {
+            const ar8030_ldpc_rate mcs_code = code_of(mcs);
+            const int data = L - ar8030_ldpc_checks(mcs_code);
+            uint8_t bits[WORDS * L];
+            ar8030_words_bits(packed, mcs_code, pairs, bits);
+            for (int v = 0; v < 2 * pairs; v++)
+                CHECK(memcmp(bits + v * data, sent[half * 2 * pairs + v], (size_t)data) == 0);
+        }
     }
     if (wrong_half) {
         wrong_half[0] = halves[0];

@@ -37,12 +37,43 @@ static ar8030_ldpc_rate code_of(int mcs) {
     return mcs == 10 ? AR8030_LDPC_R23 : mcs == 5 || mcs == 8 ? AR8030_LDPC_R34 : AR8030_LDPC_R12;
 }
 
-static void test_moving_synthesis_after_tables(void) {
+static int decode_moving_burst(int m, int mcs, double snr_db, int gone, uint32_t seed) {
     static ar8030_burst_tables t;
-    static ar8030_ci16 x[LEN][2];
-    static uint8_t sent[2 * WORDS][L];
-    CHECK(ar8030_burst_tables_make(&t, 2) == 0);
-    CHECK(burst_test_moving(&t, 8, 0.0, 28.0, -9, 13u, x, sent) > LEAD);
+    static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES];
+    static uint8_t sent[2 * WORDS][L], packed[PACKED];
+    static ar8030_burst_state st;
+    uint32_t turns[FPVOS_BURST_TURN_WORDS], head[FPVOS_BURST_HEAD_WORDS];
+    const int32_t w[2][2] = { { 16384, 0 }, { 0, 0 } };
+    ar8030_ci16 dc[2];
+    int wrong = 0;
+
+    CHECK(ar8030_burst_tables_make(&t, m) == 0);
+    CHECK(burst_test_moving(&t, mcs, 0.0, snr_db, gone, seed, x, sent) > LEAD);
+    burst_test_turns(0.0, 300.0, w, t.symbol, turns, dc);
+    memset(&st, 0, sizeof st);
+    st.follow = 1;
+    const int sym0 = LEAD + 8 + t.fft / 32;
+    const ar8030_ldpc_rate mcs_code = code_of(mcs);
+    const int pairs = (int)fpvos_burst_pairs((uint32_t)rate_of(mcs), (uint32_t)m);
+    const int data = L - ar8030_ldpc_checks(mcs_code);
+    for (int k = 0; k < 27; k++) {
+        ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + k * t.symbol, row);
+        ar8030_burst_symbol(&t, &st, turns, k, row);
+        if (k != 14 && k != 26) continue;
+        const int half = k == 26;
+        const int this_wrong = ar8030_burst_decode(&t, &st, half, 12 * pairs, head, packed);
+        wrong += this_wrong;
+        if (this_wrong != 0) continue;
+        uint8_t bits[WORDS * L];
+        ar8030_words_bits(packed, mcs_code, pairs, bits);
+        for (int v = 0; v < 2 * pairs; v++)
+            CHECK(memcmp(bits + v * data, sent[half * 2 * pairs + v], (size_t)data) == 0);
+    }
+    return wrong;
+}
+
+static void test_moving_follow_recovers_payload(void) {
+    CHECK(decode_moving_burst(2, 8, 28.0, -9, 13u) == 0);
 }
 
 static int run_wiped_decode(int m, int mcs, int wipe_from, int wipe_count) {
@@ -74,9 +105,11 @@ static int run_wiped_decode(int m, int mcs, int wipe_from, int wipe_count) {
         }
         if (k != 14 && k != 26) continue;
         const int pairs = (int)fpvos_burst_pairs((uint32_t)rate_of(mcs), (uint32_t)m);
-        wrong += ar8030_burst_decode(&t, &st, k == 26, 12 * pairs, head, packed);
-        if (wrong) continue;
-        const int half = k == 26, data = L - ar8030_ldpc_checks(code_of(mcs));
+        const int half = k == 26;
+        const int this_wrong = ar8030_burst_decode(&t, &st, half, 12 * pairs, head, packed);
+        wrong += this_wrong;
+        if (this_wrong != 0) continue;
+        const int data = L - ar8030_ldpc_checks(code_of(mcs));
         uint8_t bits[WORDS * L];
         ar8030_words_bits(packed, code_of(mcs), pairs, bits);
         for (int v = 0; v < 2 * pairs; v++)
@@ -97,7 +130,7 @@ static void test_wiped_symbols(void) {
 }
 
 int main(void) {
-    test_moving_synthesis_after_tables();
+    test_moving_follow_recovers_payload();
     test_wiped_symbols();
     printf("ar8030_burst_loss_regress_test: ok\n");
     return 0;
