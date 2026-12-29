@@ -400,10 +400,6 @@ void ar8030_burst_symbol(const ar8030_burst_tables *t, ar8030_burst_state *st, c
         c[1] += x[t->pilots[d][j]].q * t->signs[d][j];
     }
     int32_t re = c[0] >> (4 + by_m), im = c[1] >> (4 + by_m);
-    if (!c[0] && !c[1]) {
-        for (int plane = 0; plane < 6; plane++) memset(st->soft[plane][s], 0, (size_t)n * sizeof st->soft[0][0][0]);
-        return;
-    }
     const uint32_t size = (uint32_t)(re * re + im * im);
     const int32_t twice = doubled(&re, &im);
     const ar8030_ci16 by = { (int16_t)re, (int16_t)im };
@@ -451,10 +447,6 @@ void ar8030_burst_symbol_eq(const ar8030_burst_tables *t, ar8030_burst_state *st
         c[1] += x[t->pilots[d][j]].q * t->signs[d][j];
     }
     int32_t re = c[0] >> (4 + by_m), im = c[1] >> (4 + by_m);
-    if (!c[0] && !c[1]) {
-        for (int plane = 0; plane < 6; plane++) memset(st->soft[plane][s], 0, (size_t)n * sizeof st->soft[0][0][0]);
-        return;
-    }
     const uint32_t size = (uint32_t)(re * re + im * im);
     const int32_t twice = doubled(&re, &im);
     const ar8030_ci16 by = { (int16_t)re, (int16_t)im };

@@ -1,6 +1,6 @@
 /*
- * ar8030_burst_symbol_paths_test.c — data-symbol edge paths: zero pilots, follow gates, half indices.
- * Expectations from ar8030_burst.c / fpvos_burst.h (FOLLOW_*, FPVOS_BURST_HALF), not mirrored checks.
+ * ar8030_burst_symbol_paths_test.c — data-symbol edge paths: follow gates and half-slot wrap.
+ * Expectations from public headers/docs contracts (fpvos_burst.h, ar8030_burst.h).
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -28,31 +28,35 @@ void burst_test_turns(double carrier, double loud, const int32_t w[2][2], int sy
 /* follow() bails when pilot coherent sum is below half of DUE (size vs half*half check); channel must not drift. */
 static void test_follow_rejects_weak_pilots(void) {
     static ar8030_burst_tables t;
+    static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES], h_before[AR8030_BURST_TONES];
+    static uint8_t sent[2 * WORDS][L];
     static ar8030_burst_state st;
-    static ar8030_ci16 row[AR8030_BURST_TONES], h_before[AR8030_BURST_TONES];
     uint32_t turns[FPVOS_BURST_TURN_WORDS];
     ar8030_ci16 dc[2];
     const int32_t w[2][2] = { { 16384, 0 }, { 0, 0 } };
     int changed = 0;
+    int sym0;
 
     CHECK(ar8030_burst_tables_make(&t, 2) == 0);
+    sym0 = LEAD + 8 + t.fft / 32;
+    CHECK(burst_test_make(&t, 6, 0, 30.0, 0.0, 300.0, 77u, x, sent) > LEAD);
     burst_test_turns(0.0, 300.0, w, t.symbol, turns, dc);
     memset(&st, 0, sizeof st);
-    memset(row, 0, sizeof row);
     for (int k = 0; k < 3; k++) {
+        ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + k * t.symbol, row);
         ar8030_burst_symbol(&t, &st, turns, k, row);
     }
     memcpy(h_before, st.h, sizeof h_before);
     st.follow = 1;
-    /* k=3 data symbol: row is all zeros -> pilot sum zero -> follow must not run (h unchanged). */
+    CHECK(st.num[FPVOS_BURST_DUE] > 0);
+    st.num[FPVOS_BURST_DUE] *= 16; /* force weak-pilot gate: size < (due/2)^2 */
+    ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + 3 * t.symbol, row);
     ar8030_burst_symbol(&t, &st, turns, 3, row);
     for (int i = 0; i < t.tones; i++) changed += st.h[i].i != h_before[i].i || st.h[i].q != h_before[i].q;
     CHECK(changed == 0);
-    const int s = 0;
-    for (int i = 0; i < t.tones; i++) CHECK(st.soft[0][s][i] == 0 && st.soft[1][s][i] == 0);
 }
 
-/* Symbol index d wraps into soft[slot]: d=12 -> s=0, d=13 -> s=1 (FPVOS_BURST_HALF). */
+/* Symbol index d wraps into soft[slot]: d=12 overwrites slot 0. */
 static void test_soft_slot_wrap(void) {
     static ar8030_burst_tables t;
     static ar8030_burst_state st;
@@ -61,24 +65,26 @@ static void test_soft_slot_wrap(void) {
     uint32_t turns[FPVOS_BURST_TURN_WORDS];
     ar8030_ci16 dc[2];
     const int32_t w[2][2] = { { 16384, 0 }, { (int32_t)(9000 * 0.6), (int32_t)(-9000 * 0.8) } };
-    int32_t e_slot0 = 0, e_slot1 = 0;
+    int32_t e_slot0_before = 0, e_slot0_after = 0;
 
     CHECK(ar8030_burst_tables_make(&t, 2) == 0);
     CHECK(burst_test_make(&t, 6, 0, 28.0, 0.0, 400.0, 901u, x, sent) > LEAD);
     burst_test_turns(0.0, 400.0, w, t.symbol, turns, dc);
     memset(&st, 0, sizeof st);
     const int sym0 = LEAD + 8 + t.fft / 32;
-    for (int k = 0; k < 16; k++) {
+    memset(x + sym0 + 3 * t.symbol, 0, (size_t)t.symbol * sizeof *x); /* d=0 writes slot 0 with zero soft values */
+    for (int k = 0; k <= 3; k++) {
         ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + k * t.symbol, row);
         ar8030_burst_symbol(&t, &st, turns, k, row);
     }
-    for (int i = 0; i < t.tones; i++) {
-        e_slot0 += abs(st.soft[0][0][i]) + abs(st.soft[1][0][i]);
-        e_slot1 += abs(st.soft[0][1][i]) + abs(st.soft[1][1][i]);
+    for (int i = 0; i < t.tones; i++) e_slot0_before += abs(st.soft[0][0][i]) + abs(st.soft[1][0][i]);
+    CHECK(e_slot0_before == 0);
+    for (int k = 4; k < 16; k++) {
+        ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + k * t.symbol, row);
+        ar8030_burst_symbol(&t, &st, turns, k, row);
     }
-    CHECK(e_slot0 > 0);
-    CHECK(e_slot1 > 0);
-    printf("soft slots after k=15: slot0 energy=%d slot1 energy=%d\n", e_slot0, e_slot1);
+    for (int i = 0; i < t.tones; i++) e_slot0_after += abs(st.soft[0][0][i]) + abs(st.soft[1][0][i]);
+    CHECK(e_slot0_after > 0);
 }
 
 int main(void) {

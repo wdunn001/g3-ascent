@@ -37,4 +37,8 @@ cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude \
   test/ar8030_burst_tracking_exhaustive_test.c -lm -o /tmp/ar8030_burst_tracking_exhaustive_test
 /tmp/ar8030_burst_tracking_exhaustive_test
 
+cc -std=c11 -Wall -Wextra -Werror -O2 -Iinclude \
+  $BURST_LIBS test/ar8030_burst_decode_budget_test.c -lm -o /tmp/ar8030_burst_decode_budget_test
+/tmp/ar8030_burst_decode_budget_test
+
 python3 test/ar8030_burst_header_check.py

@@ -55,18 +55,18 @@ static void test_sustained_loud_not_over_penalized(void) {
     burst_test_turns(0.0, 200.0, w, t.symbol, turns, dc);
     memset(&st, 0, sizeof st);
 
-    for (int k = 0; k < 9; k++) {
+    for (int k = 0; k < 13; k++) {
         ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + k * t.symbol, row);
         ar8030_burst_symbol(&t, &st, turns, k, row);
     }
-    ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + 9 * t.symbol, row);
-    ar8030_burst_symbol_eq(&t, &st, 9, row);
-    e_first = soft_energy(&st, 9 % FPVOS_BURST_HALF);
+    ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + 13 * t.symbol, row);
+    ar8030_burst_symbol_eq(&t, &st, 13, row);
+    e_first = soft_energy(&st, 13 % FPVOS_BURST_HALF);
     CHECK(st.was > 0u);
 
-    ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + 10 * t.symbol, row);
-    ar8030_burst_symbol_eq(&t, &st, 10, row);
-    e_next = soft_energy(&st, 10 % FPVOS_BURST_HALF);
+    ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + 14 * t.symbol, row);
+    ar8030_burst_symbol_eq(&t, &st, 14, row);
+    e_next = soft_energy(&st, 14 % FPVOS_BURST_HALF);
     /* Same loud plateau: second symbol must keep most of the first symbol's soft weight (not another /8). */
     CHECK(e_next >= e_first / 4);
     CHECK(e_next <= e_first * 4);

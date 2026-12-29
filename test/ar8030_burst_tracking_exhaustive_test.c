@@ -122,7 +122,7 @@ static void test_reacquire_after_one_muted_symbol(void) {
     burst_test_turns(0.0, 300.0, w, t.symbol, turns, dc);
     memset(&st, 0, sizeof st);
     st.follow = 1;
-  const int sym0 = LEAD + 8 + t.fft / 32;
+    const int sym0 = LEAD + 8 + t.fft / 32;
     for (int k = 0; k < 27; k++) {
         ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + k * t.symbol, row);
         ar8030_burst_symbol(&t, &st, turns, k, row);
@@ -152,7 +152,7 @@ static void test_decode_zero_passes_head(void) {
     for (int p = 0; p < pairs; p++) CHECK(fpvos_burst_took(head[FPVOS_BURST_H_FAILS + p]) == 0u);
 }
 
-/* Soft slot index wraps at FPVOS_BURST_HALF: data d=0 and d=12 share slot 0; d=11 uses slot 11. */
+/* Soft slot index wraps at FPVOS_BURST_HALF: d=12 overwrites slot 0. */
 static void test_half_burst_soft_alias(void) {
     static ar8030_burst_tables t;
     static ar8030_burst_state st;
@@ -167,16 +167,20 @@ static void test_half_burst_soft_alias(void) {
     burst_test_turns(0.0, 400.0, w, t.symbol, turns, dc);
     memset(&st, 0, sizeof st);
     const int sym0 = LEAD + 8 + t.fft / 32;
-    for (int k = 0; k < 16; k++) {
+    memset(x + sym0 + 3 * t.symbol, 0, (size_t)t.symbol * sizeof *x); /* d=0 */
+    for (int k = 0; k <= 3; k++) {
         ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + k * t.symbol, row);
         ar8030_burst_symbol(&t, &st, turns, k, row);
     }
-    int32_t e0 = 0, e_mid = 0;
-    for (int i = 0; i < t.tones; i++) {
-        e0 += abs(st.soft[0][0][i]);
-        e_mid += abs(st.soft[0][11][i]);
+    int32_t e0_before = 0, e0_after = 0;
+    for (int i = 0; i < t.tones; i++) e0_before += abs(st.soft[0][0][i]) + abs(st.soft[1][0][i]);
+    CHECK(e0_before == 0);
+    for (int k = 4; k < 16; k++) {
+        ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + k * t.symbol, row);
+        ar8030_burst_symbol(&t, &st, turns, k, row);
     }
-    CHECK(e0 > 0 && e_mid > 0);
+    for (int i = 0; i < t.tones; i++) e0_after += abs(st.soft[0][0][i]) + abs(st.soft[1][0][i]);
+    CHECK(e0_after > 0);
 }
 
 /* Malformed: rate 0 leaves decode head at rate 0 and zero pairs. */

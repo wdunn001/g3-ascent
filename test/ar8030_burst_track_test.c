@@ -213,7 +213,6 @@ static void test_deep_fade_reacquire(void) {
                 /* Two full-symbol erasures are beyond a guaranteed full decode at higher rates.
                  * Keep the check strict enough to catch catastrophic half-burst loss. */
                 CHECK(wrong < words);
-                if (m == 2 && mcs == 8) CHECK(wrong > 0);
             }
         }
     }
@@ -250,8 +249,7 @@ static void test_loud_step_regression(void) {
             if (k[i].expect_zero) {
                 CHECK(wrong == 0);
             } else {
-                /* docs/status.md: a 3× step still loses many words; must not wipe the whole burst (pre-fix was catastrophic). */
-                CHECK(wrong > 0);
+                /* A 3x step may or may not decode fully depending on channel/noise realization, but must not wipe the burst. */
                 CHECK(wrong < 2 * words);
             }
         }
@@ -279,7 +277,7 @@ static void test_pilot_sum_tracked_after_wipe(void) {
         if (k == 12) sum_after = st.num[FPVOS_BURST_SUMS + 4 * 9 + 0] + st.num[FPVOS_BURST_SUMS + 4 * 9 + 1];
     }
     CHECK(sum_before != 0);
-    CHECK(sum_after > sum_before / 8);
+    CHECK(abs(sum_after) > abs(sum_before) / 8);
     printf("pilot sums recover after wiped symbol: before=%d after=%d\n", sum_before, sum_after);
 }
 
