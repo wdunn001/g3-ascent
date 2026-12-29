@@ -29,8 +29,8 @@
 #include "tg_fpvos_contract.h"
 
 #define ROUNDS 1200u
-#define RUN_ROOTS_MAX 64u
-#define CMD_EVERY 100u
+#define RUN_ROOTS_MAX 128u
+#define CMD_EVERY 50u
 
 volatile sig_atomic_t g_stop;
 
@@ -228,6 +228,25 @@ static void wait_writer_done(pid_t w, const uint8_t air[4]) {
     assert(fpvos_unit_done(air) == 0);
 }
 
+/* What run/fpvos/move can have in it. Returns the channel it stands for, -1: none that the list has */
+static int write_move(const char *path) {
+    static const struct { const char *text; int ch; } k[] = {
+        { "23\n", 23 }, { "24", 24 }, { "15\n24\n", 15 }, { "25 and more than the line it is read into can hold\n", 25 },
+        { "99\n", -1 }, { "-3\n", -1 }, { "garbage\n", -1 }, { "", -1 }, { "\n23\n", -1 }, { "999999999999999999999999\n", -1 },
+    };
+    const uint32_t i = rnd((uint32_t)(sizeof k / sizeof *k) + 2u);
+    if (i < sizeof k / sizeof *k) {
+        put(path, k[i].text);
+        return k[i].ch;
+    }
+    uint8_t blob[300]; /* no number, whatever comes behind */
+    const size_t n = 1u + rnd((uint32_t)sizeof blob);
+    for (size_t j = 0; j < n; j++) blob[j] = (uint8_t)rnd(256);
+    blob[0] = rnd(2) ? 0u : 0xffu;
+    put_bytes(path, blob, n);
+    return -1;
+}
+
 static void touch_settings(void) {
     ar8030_picture_mode m;
     int32_t want[FPVOS_SETS];
@@ -246,8 +265,8 @@ static void touch_settings(void) {
     (void)fpvos_ch_load(g_data);
     char move[320];
     assert(snprintf(move, sizeof move, "%s/move_test", g_data) > 0);
-    put(move, k_channels[rnd((uint32_t)(sizeof k_channels / sizeof *k_channels))]);
-    (void)fpvos_ch_file(move);
+    const int to = write_move(move);
+    assert(fpvos_ch_file(move) == to);
 }
 
 /* Few addresses, so that the mark on file is sometimes this one's, another's, or half changed */
@@ -267,14 +286,34 @@ static void touch_units(void) {
     }
 }
 
+/* How the stand-in for the receiver ends */
+enum { RX_STOPS, RX_CRASHES, RX_MOVES, RX_HEARS_NOTHING, RX_KINDS };
+
+static int env_int(const char *name) {
+    const char *s = getenv(name);
+    assert(s && *s);
+    return atoi(s);
+}
+
+static size_t run_file_size(const char *root, const char *name) {
+    char path[320];
+    struct stat st;
+    assert(snprintf(path, sizeof path, "%s/%s", root, name) > 0);
+    return stat(path, &st) == 0 ? (size_t)st.st_size : 0u;
+}
+
+/* This program as `join --session`. The run directory's "launches" gets the channel of each one, once its command line was found right */
 static int join_receiver(int argc, char **argv) {
     assert(argc >= 8);
     assert(!strcmp(argv[1], "join"));
     assert(!strcmp(argv[2], "--session"));
-    int has_assets = 0, has_channel = 0, has_live_tx = 0, has_width = 0, has_video = 0, has_quad = 0, has_bind = 0;
+    int has_assets = 0, has_channel = 0, has_live_tx = 0, has_width = 0, has_video = 0, has_quad = 0, has_bind = 0, channel = -1;
     for (int i = 3; i < argc; i++) {
         has_assets |= !strncmp(argv[i], "--assets=", 9);
-        has_channel |= !strncmp(argv[i], "--channel=", 10);
+        if (!strncmp(argv[i], "--channel=", 10)) {
+            has_channel = 1;
+            channel = atoi(argv[i] + 10);
+        }
         has_live_tx |= !strcmp(argv[i], "--live-tx");
         has_width |= !strncmp(argv[i], "--width=auto:", 13);
         has_video |= !strncmp(argv[i], "--video=", 8);
@@ -282,13 +321,58 @@ static int join_receiver(int argc, char **argv) {
         has_bind |= !strcmp(argv[i], "--bind");
     }
     assert(has_assets && has_channel && has_live_tx && has_width && has_video && has_quad);
-    const char *want_bind = getenv("SESSION_EXPECT_BIND");
-    assert(has_bind == (want_bind && want_bind[0] == '1'));
-    const char *code = getenv("SESSION_CHILD_CODE");
-    return code ? atoi(code) : FPVOS_END_STOPPED;
+    const char *root = getenv("SESSION_RUN");
+    assert(root);
+    char launches[320], path[320], line[16] = "";
+    assert(snprintf(launches, sizeof launches, "%s/launches", root) > 0);
+    FILE *f = fopen(launches, "r");
+    const int again = f != NULL;
+    if (f) {
+        assert(fgets(line, sizeof line, f));
+        fclose(f);
+    }
+    const int kind = env_int("SESSION_RX"), to = env_int("SESSION_MOVE_TO"), pairs = env_int("SESSION_PAIRS");
+    assert(fpvos_ch_row(channel) >= 0);
+    if (again) assert(channel == (kind == RX_MOVES && to >= 0 ? to : atoi(line)));
+    /* It binds until an air unit was heard or has taken us */
+    assert(has_bind == (env_int("SESSION_BIND") && !(again && (kind == RX_MOVES || pairs))));
+
+    int code = FPVOS_END_STOPPED;
+    if (kind == RX_CRASHES) code = 99;
+    if (!again && kind == RX_MOVES) {
+        char from[320];
+        assert(snprintf(from, sizeof from, "%s/move_next", root) > 0);
+        assert(snprintf(path, sizeof path, "%s/fpvos/" TG_FPVOS_MOVE_FILE, root) > 0);
+        assert(rename(from, path) == 0);
+        code = FPVOS_END_MOVED;
+    }
+    if (!again && kind == RX_HEARS_NOTHING) code = FPVOS_END_NO_AIR_UNIT;
+    if (!again && pairs) {
+        const uint8_t blob[] = { 0xff, 0, 'p', '\n', 0x80 };
+        assert(snprintf(path, sizeof path, "%s/pair", getenv("TG_DATA_DIR")) > 0);
+        put_bytes(path, blob, sizeof blob);
+    }
+    f = fopen(launches, "a");
+    assert(f && fprintf(f, "%d\n", channel) == 3 && fclose(f) == 0);
+    return code;
 }
 
-static unsigned g_cmd_ok, g_cmd_failed;
+static unsigned g_cmd_kind[RX_KINDS], g_cmd_moved, g_cmd_not_moved, g_cmd_paired, g_cmd_unpaired;
+
+/* The session and its receivers write to a log in the run directory: show it when they did not do as expected */
+static void show_log(void) {
+    char path[320], line[256];
+    assert(snprintf(path, sizeof path, "%s/fpvos/" TG_FPVOS_LOG_FILE, g_run) > 0);
+    FILE *f = fopen(path, "r");
+    while (f && fgets(line, sizeof line, f)) fputs(line, stderr);
+    if (f) fclose(f);
+}
+
+static void set_env_int(const char *name, int v) {
+    char text[16];
+    snprintf(text, sizeof text, "%d", v);
+    assert(setenv(name, text, 1) == 0);
+}
 
 /* cmd_session() sends stdout and stderr to the session's log: put them back, and keep sanitizer reports out of it */
 static int cmd_session_here(int argc, char **argv) {
@@ -318,18 +402,35 @@ static void run_cmd_session_case(void) {
     for (int i = 2; i < argc; i++) {
         const uint32_t k = rnd((uint32_t)(sizeof k_args / sizeof *k_args) + 1u);
         char *to = i == 2 ? a2 : a3;
-        snprintf(to, sizeof a2, "%s", k < sizeof k_args / sizeof *k_args ? k_args[k] : long_arg);
+        snprintf(to, i == 2 ? sizeof a2 : sizeof a3, "%s", k < sizeof k_args / sizeof *k_args ? k_args[k] : long_arg);
         av[i] = to;
     }
     const int pair = argc > 2 && !strcmp(av[2], "--pair");
-    const int crash = rnd(4) == 0; /* a receiver that crashes every time: given up on */
+    const int kind = (int)rnd(RX_KINDS), pairs = kind == RX_HEARS_NOTHING && rnd(2);
+    char path[320];
     make_run_root();
-    assert(setenv("SESSION_EXPECT_BIND", pair ? "1" : "0", 1) == 0);
-    assert(setenv("SESSION_CHILD_CODE", crash ? "99" : "0", 1) == 0);
+    assert(snprintf(path, sizeof path, "%s/move_next", g_run) > 0);
+    const int to = write_move(path);
+    if (rnd(2)) write_data_path("pair", rnd(2) ? 0 : 5); /* one from before does not count */
+    assert(setenv("SESSION_RUN", g_run, 1) == 0);
+    set_env_int("SESSION_RX", kind);
+    set_env_int("SESSION_MOVE_TO", to);
+    set_env_int("SESSION_PAIRS", pairs);
+    set_env_int("SESSION_BIND", pair);
     g_stop = 0;
-    assert(cmd_session_here(argc, av) == (crash ? 1 : 0));
-    if (crash) g_cmd_failed++;
-    else g_cmd_ok++;
+    const int rc = cmd_session_here(argc, av);
+    /* A receiver that crashes every time is given up on; the others are started again once */
+    const size_t want = kind == RX_CRASHES ? FPVOS_SESSION_FAILS : kind == RX_STOPS ? 1u : 2u, got = run_file_size(g_run, "launches") / 3u;
+    if (rc != (kind == RX_CRASHES) || got != want) {
+        show_log();
+        fprintf(stderr, "session_fuzz: receiver kind %d: session gave %d after %zu good receivers, not %zu\n", kind, rc, got, want);
+        abort();
+    }
+    g_cmd_kind[kind]++;
+    if (kind == RX_MOVES && to >= 0) g_cmd_moved++;
+    if (kind == RX_MOVES && to < 0) g_cmd_not_moved++;
+    if (kind == RX_HEARS_NOTHING && pair && pairs) g_cmd_paired++;
+    if (kind == RX_HEARS_NOTHING && pair && !pairs) g_cmd_unpaired++;
 }
 
 static void seed_required_paths(void) {
@@ -460,7 +561,11 @@ int main(int argc, char **argv) {
         for (unsigned r = 0; r < ROUNDS; r++) one_round(r + (unsigned)s);
     }
     assert_hits();
-    assert(g_cmd_ok && g_cmd_failed);
+    printf("  receiver stops %u crashes %u moves %u (%u to a channel, %u to none) hears nothing %u (pairing: %u took us, %u did not)\n",
+           g_cmd_kind[RX_STOPS], g_cmd_kind[RX_CRASHES], g_cmd_kind[RX_MOVES], g_cmd_moved, g_cmd_not_moved,
+           g_cmd_kind[RX_HEARS_NOTHING], g_cmd_paired, g_cmd_unpaired);
+    for (int i = 0; i < RX_KINDS; i++) assert(g_cmd_kind[i]);
+    assert(g_cmd_moved && g_cmd_not_moved && g_cmd_paired && g_cmd_unpaired);
     puts("session_fuzz: ok");
 
     for (size_t i = 0; i < g_run_roots_n; i++) rm_rf(g_run_roots[i]);

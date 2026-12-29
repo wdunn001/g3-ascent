@@ -3,9 +3,9 @@
  *
  * Goggles 3 session .MOV files are written by DJI's media service (preload/record.c); this tree has no in-repo
  * MP4/MOV container writer. Link video is H.265 in 0x80 records, framed in service/ar8030_stream.c for decode and
- * display (what the recorder captures). The validator and every pushed chunk get a heap copy of their exact length; the
- * framer then copies chunks into its own larger buffer, where ASan does not see a read past a record. The deep paths
- * that are counted have to be reached by the random rounds, not only by the fixed cases.
+ * display (what the recorder captures). The validator and every pushed chunk get a heap copy of their exact length. Half
+ * of the chunks also find the framer's own buffer cut to what it holds with them, so that ASan sees a read past the data
+ * that has come. The deep paths that are counted have to be reached by the random rounds, not only by the fixed cases.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -33,6 +33,7 @@ static struct {
     unsigned strip_frames;
     unsigned tlv_ok;
     unsigned records;
+    unsigned hurt_start, tight;
 } g_hit;
 
 static uint32_t rnd(uint32_t n)
@@ -142,11 +143,24 @@ static size_t wire_record(uint8_t *out, uint16_t pic, const uint8_t *pay, size_t
     return 3u + n;
 }
 
+/* The framer's buffer without room behind the next n bytes */
+static void tighten(ar8030_video_stream *vs, size_t n)
+{
+    uint8_t *p = malloc(vs->in_len + n);
+    assert(p);
+    if (vs->in_len) memcpy(p, vs->in_buf, vs->in_len);
+    free(vs->in_buf);
+    vs->in_buf = p;
+    vs->in_cap = vs->in_len + n;
+    g_hit.tight++;
+}
+
 static void push_exact(ar8030_video_stream *vs, const uint8_t *data, size_t len)
 {
     for (size_t at = 0; at < len;) {
         const size_t take = rnd(5) ? len - at : 1u + rnd((uint32_t)(len - at));
         uint8_t *p = exact(data + at, take);
+        if (rnd(2)) tighten(vs, take);
         ar8030_stream_push(vs, p, take);
         free(p);
         g_hit.fuzz_push++;
@@ -155,13 +169,14 @@ static void push_exact(ar8030_video_stream *vs, const uint8_t *data, size_t len)
 }
 
 static volatile unsigned g_sink;
+/* ctx: the stream */
 static void on_au(const uint8_t *au, size_t len, int key, void *ctx)
 {
-    (void)ctx;
+    const ar8030_video_stream *vs = ctx;
     assert(len >= 4u && au[0] == 0u && au[1] == 0u && au[2] == 0u && au[3] == 1u);
     for (size_t i = 0; i < len; i++) g_sink += au[i];
     g_hit.aus++;
-    (void)key;
+    if (key && vs->hurt && vs->frames_out == 0u) g_hit.hurt_start++;
 }
 
 static void on_damage(void *ctx)
@@ -183,7 +198,6 @@ static void note_caps(const ar8030_video_stream *vs)
 {
     if (vs->au_cap >= 8192u) g_hit.au_grew++;
     if (vs->in_cap >= 65536u) g_hit.in_grew++;
-    if (vs->keys_bad >= AR8030_KEYS_WAIT) g_hit.keys_wait++;
     if ((unsigned)vs->keys_bad > g_hit.keys_bad_max) g_hit.keys_bad_max = (unsigned)vs->keys_bad;
 }
 
@@ -192,7 +206,11 @@ static void boundaries(void)
     uint8_t  h[128];
     unsigned sum;
     memset(h, 0, sizeof h);
-    assert(ar8030_record_validate(h, 4) == -1);
+    h[0] = AR8030_REC_HEADER_MAGIC; /* its sum is right: 0 */
+    uint8_t *cut = exact(h, AR8030_REC_HEADER_LEN - 1u);
+    assert(ar8030_record_validate(cut, AR8030_REC_HEADER_LEN - 1u) == -1);
+    free(cut);
+    assert(ar8030_record_validate(h, AR8030_REC_HEADER_LEN) == -3); /* one more byte: a header, without its trailer */
     g_hit.val_hdr++;
 
     memset(h, 0, AR8030_REC_HEADER_LEN + 4u);
@@ -258,7 +276,7 @@ static void empty_unit(void)
     uint8_t wire[256];
     const size_t wn = wire_record(wire, 1, pay, sizeof pay, 0, AR8030_SLICE_LAST, 0);
     ar8030_video_stream vs;
-    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    assert(ar8030_stream_init(&vs, on_au, on_damage, &vs) == 0);
     const unsigned aus0 = g_hit.aus;
     push_exact(&vs, wire, wn);
     assert(g_hit.aus == aus0 && vs.records == 1u);
@@ -289,7 +307,7 @@ static void scenario_large_au(void)
     const size_t wn = wire_record(wire, 1, pay, pn, 6u, AR8030_SLICE_LAST, 1);
     ar8030_video_stream vs;
     const unsigned aus0 = g_hit.aus;
-    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    assert(ar8030_stream_init(&vs, on_au, on_damage, &vs) == 0);
     const size_t cap0 = vs.au_cap;
     push_exact(&vs, wire, wn);
     assert(vs.au_cap > cap0 && vs.au_cap >= 8192u);
@@ -302,7 +320,7 @@ static void scenario_large_au(void)
 static void scenario_overflow_reset(void)
 {
     ar8030_video_stream vs;
-    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    assert(ar8030_stream_init(&vs, on_au, on_damage, &vs) == 0);
     vs.pic_counter = 7;
     /* One opening start code, then payload-only chunks: no next start code exists to delimit a unit. */
     enum { CHUNK = 4096u, NCHUNK = (AR8030_STREAM_MAX_BUF / CHUNK) + 8u };
@@ -338,7 +356,7 @@ static void scenario_multi_slice(void)
     }
     ar8030_video_stream vs;
     const unsigned aus0 = g_hit.aus;
-    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    assert(ar8030_stream_init(&vs, on_au, on_damage, &vs) == 0);
     push_exact(&vs, wire, off);
     assert(g_hit.aus == aus0 + 1u);
     g_hit.multi_slice++;
@@ -354,27 +372,37 @@ static void scenario_pic_gap(void)
     off += wire_record(wire + off, 10, p, sizeof p, 0, AR8030_SLICE_LAST, 0);
     ar8030_video_stream vs;
     const unsigned dmg0 = g_hit.damage_cb;
-    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    assert(ar8030_stream_init(&vs, on_au, on_damage, &vs) == 0);
     push_exact(&vs, wire, off);
     assert(g_hit.damage_cb > dmg0);
     g_hit.pic_gap++;
     ar8030_stream_free(&vs);
 }
 
+/* A keyframe without parameter sets is passed over; the next one opens the stream although a slice of it is missing. Without the
+ * first, the damaged one is passed over too. */
 static void scenario_keys_wait(void)
 {
-    uint8_t idr_only[] = { 0, 0, 0, 1, 19u << 1, 1, 0x80, 0xaa, 0xbb };
-    uint8_t key[] = { 0, 0, 0, 1, 32u << 1, 1, 0x0c, 0, 0, 0, 1, 19u << 1, 1, 0x80, 0xcc };
-    uint8_t wire[512];
-    size_t off = wire_record(wire, 1, idr_only, sizeof idr_only, 0, AR8030_SLICE_LAST, 0);
-    off += wire_record(wire + off, 2, key, sizeof key, 0, AR8030_SLICE_LAST, 0);
-    ar8030_video_stream vs;
-    const unsigned aus0 = g_hit.aus;
-    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
-    push_exact(&vs, wire, off);
-    assert(vs.keys_bad >= AR8030_KEYS_WAIT && g_hit.aus > aus0);
-    g_hit.keys_wait++;
-    ar8030_stream_free(&vs);
+    static const uint8_t idr_only[] = { 0, 0, 0, 1, 19u << 1, 1, 0x80, 0xaa, 0xbb };
+    static const uint8_t key[] = { 0, 0, 0, 1, 32u << 1, 1, 0x0c, 0, 0, 0, 1, 19u << 1, 1, 0x80, 0xcc };
+    static const uint8_t p[] = { 0, 0, 0, 1, 1u << 1, 1, 0x80, 0x5a };
+    for (unsigned passed = 0; passed < 2u; passed++) {
+        uint8_t wire[512];
+        size_t off = 0;
+        if (passed) off += wire_record(wire, 1, idr_only, sizeof idr_only, 0, AR8030_SLICE_LAST, 0);
+        off += wire_record(wire + off, 2, key, sizeof key, 0, AR8030_SLICE_MORE, 0); /* its slice 1 never comes */
+        off += wire_record(wire + off, 3, p, sizeof p, 0, AR8030_SLICE_LAST, 0);
+        ar8030_video_stream vs;
+        const unsigned aus0 = g_hit.aus, start0 = g_hit.hurt_start, dmg0 = g_hit.damage_cb;
+        assert(ar8030_stream_init(&vs, on_au, on_damage, &vs) == 0);
+        push_exact(&vs, wire, off);
+        assert(vs.keys_bad == 1u && vs.records == 2u + passed && vs.bad_records == 0u);
+        assert(vs.stream_open == passed);
+        assert(g_hit.aus == aus0 + (passed ? 2u : 0u) && g_hit.hurt_start == start0 + passed);
+        assert(g_hit.damage_cb == dmg0 + passed); /* a keyframe is asked for once there is a picture to repair */
+        if (passed) g_hit.keys_wait++;
+        ar8030_stream_free(&vs);
+    }
 }
 
 static void scenario_strips(void)
@@ -383,14 +411,14 @@ static void scenario_strips(void)
     static const uint8_t p[] = { 0, 0, 0, 1, 1u << 1, 1, 0x80, 0x5a };
     uint8_t wire[1024];
     size_t off = 0;
-    (void)p;
     off += wire_record(wire, 1, key, sizeof key, 0, (uint8_t)(AR8030_SLICE_STRIP | AR8030_SLICE_LAST), 1);
+    off += wire_record(wire + off, 2, p, sizeof p, 0, (uint8_t)(AR8030_SLICE_STRIP | AR8030_SLICE_LAST), 1);
     ar8030_video_stream vs;
-    const unsigned st0 = g_hit.strips;
-    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    const unsigned st0 = g_hit.strips, frames0 = g_hit.strip_frames;
+    assert(ar8030_stream_init(&vs, on_au, on_damage, &vs) == 0);
     vs.on_strip = on_strip;
     push_exact(&vs, wire, off);
-    assert(g_hit.strips > st0 && g_hit.strip_frames);
+    assert(g_hit.strips == st0 + 2u && g_hit.strip_frames == frames0 + 2u && vs.frames_out == 2u);
     ar8030_stream_free(&vs);
 }
 
@@ -402,7 +430,7 @@ static void scenario_bad_record(void)
     const size_t w2 = wire_record(wire + w1, 2, p, sizeof p, 0, AR8030_SLICE_LAST, 0);
     wire[w1 - 1u] ^= 1u; /* break first record trailer while keeping its header valid */
     ar8030_video_stream vs;
-    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    assert(ar8030_stream_init(&vs, on_au, on_damage, &vs) == 0);
     push_exact(&vs, wire, w1 + w2);
     assert(vs.bad_records != 0);
     g_hit.bad_records++;
@@ -432,7 +460,7 @@ static void fuzz_round(void)
     uint8_t pay[4096];
     uint8_t wire[8192];
     ar8030_video_stream vs;
-    assert(ar8030_stream_init(&vs, on_au, on_damage, NULL) == 0);
+    assert(ar8030_stream_init(&vs, on_au, on_damage, &vs) == 0);
     const int strips = rnd(8) == 0;
     if (strips) vs.on_strip = on_strip;
     uint16_t pic = (uint16_t)rnd(65536);
@@ -477,7 +505,7 @@ int main(void)
     scenario_bad_record();
 
     const unsigned val_ok0 = g_hit.val_ok, tlv0 = g_hit.tlv_ok, aus0 = g_hit.aus, strips0 = g_hit.strips,
-                   frames0 = g_hit.strip_frames, damage0 = g_hit.damage_cb, bad0 = g_hit.bad_records;
+                   frames0 = g_hit.strip_frames, damage0 = g_hit.damage_cb, bad0 = g_hit.bad_records, start0 = g_hit.hurt_start, tight0 = g_hit.tight;
 
     for (size_t s = 0; s < sizeof k_seeds / sizeof *k_seeds; s++) {
         g_rng = k_seeds[s];
@@ -486,19 +514,21 @@ int main(void)
 
     printf("rec_fuzz: fuzz %u val ok %u hdr %u len %u short %u trailer %u xor %u tlv %u, "
            "au %u strip %u damage %u badrec %u keys_bad %u, au_grew %u in_grew %u overflow %u, "
-           "multi %u gap %u keys_wait %u strip_frames %u\n",
+           "multi %u gap %u keys_wait %u strip_frames %u, damaged start %u, tight %u\n",
            g_hit.fuzz_push, g_hit.val_ok, g_hit.val_hdr, g_hit.val_len, g_hit.val_short, g_hit.val_trailer, g_hit.val_xor,
            g_hit.tlv_ok, g_hit.aus, g_hit.strips, g_hit.damage_cb, g_hit.bad_records, g_hit.keys_bad_max, g_hit.au_grew,
-           g_hit.in_grew, g_hit.overflow_reset, g_hit.multi_slice, g_hit.pic_gap, g_hit.keys_wait, g_hit.strip_frames);
+           g_hit.in_grew, g_hit.overflow_reset, g_hit.multi_slice, g_hit.pic_gap, g_hit.keys_wait, g_hit.strip_frames,
+           g_hit.hurt_start, g_hit.tight);
 
     assert(g_hit.val_hdr && g_hit.val_len && g_hit.val_short && g_hit.val_trailer && g_hit.val_xor && g_hit.val_ok);
-    assert(g_hit.tlv_ok && g_hit.aus && g_hit.au_grew && g_hit.overflow_reset);
+    assert(g_hit.tlv_ok && g_hit.aus && g_hit.au_grew && g_hit.in_grew && g_hit.overflow_reset);
     assert(g_hit.multi_slice && g_hit.pic_gap && g_hit.keys_wait && g_hit.strip_frames);
     assert(g_hit.bad_records && g_hit.damage_cb);
     /* by the random rounds alone */
     assert(g_hit.val_ok > val_ok0 && g_hit.tlv_ok > tlv0 && g_hit.records);
     assert(g_hit.aus > aus0 && g_hit.damage_cb > damage0 && g_hit.bad_records > bad0);
     assert(g_hit.strips > strips0 && g_hit.strip_frames > frames0);
+    assert(g_hit.hurt_start > start0 && g_hit.tight > tight0);
     puts("rec_fuzz: ok");
     return 0;
 }
