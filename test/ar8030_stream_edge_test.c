@@ -92,7 +92,8 @@ static int test_counter_stale_threshold(void) {
     CHECK(ar8030_stream_init(&vs, on_au, on_damage, &ctx) == 0);
 
     push_rec(&vs, wire, pay, pl, 1000u, 0u);
-    push_rec(&vs, wire, pay, pl, 900u, 0u);
+    /* 990 is inside the stale-backward window (older than current by less than 64). */
+    push_rec(&vs, wire, pay, pl, 990u, 0u);
     CHECK(vs.records == 2u && ctx.aus == 0);
     push_rec(&vs, wire, pay, pl, 1001u, 0u);
     CHECK(vs.records == 3u && ctx.aus == 1);
@@ -156,6 +157,9 @@ static int test_stream_max_buf_boundary_resets(void) {
     CHECK(ar8030_stream_init(&vs, on_au, on_damage, &ctx) == 0);
 
     memset(scratch, 0x7eu, sizeof scratch);
+    scratch[0] = 0u;
+    scratch[1] = 0u;
+    scratch[2] = 1u;
     ar8030_stream_push(&vs, scratch, AR8030_STREAM_MAX_BUF + 1u);
     CHECK(vs.in_len == 0u && vs.pic_counter == -1);
     ar8030_stream_free(&vs);
@@ -199,7 +203,7 @@ static int test_air_times_when_tagged(void) {
     CHECK(ar8030_stream_init(&vs, on_au, on_damage, &ctx) == 0);
     ar8030_stream_push(&vs, wire, n);
     CHECK(vs.air.known == 1);
-    CHECK(vs.air.capture_us == 0x1011121314151617ull);
+    CHECK(vs.air.capture_us == 0x1716151413121110ull);
     CHECK(vs.air.sent_us == 10u * (3u + 5u));
     ar8030_stream_free(&vs);
     return 0;

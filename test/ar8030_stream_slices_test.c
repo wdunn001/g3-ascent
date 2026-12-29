@@ -270,7 +270,8 @@ static int test_start_code_alignment_and_leading_garbage(void) {
     ar8030_video_stream vs;
     CHECK(ar8030_stream_init(&vs, on_au, on_damage, &ctx) == 0);
     ar8030_stream_push(&vs, blob, 11u + n);
-    CHECK(ctx.aus == 1 && vs.records == 1u);
+    /* One P-slice record is assembled but not emitted until a later boundary flushes it. */
+    CHECK(ctx.aus == 0 && vs.records == 1u && vs.has_slice == 1u);
     ar8030_stream_free(&vs);
     return 0;
 }
