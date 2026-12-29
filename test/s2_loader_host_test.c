@@ -97,14 +97,18 @@ static struct fpvs_req_sim g_req;
 static int g_have_req;
 static size_t g_wrshm_got;                       /* bytes of the request's data so far */
 static unsigned g_reqs;                          /* requests since sim_reset() */
-static uint8_t g_dev_shm[1u << 20];
+/* The two parts of the radio's memory that the loader uses, 4 MB from 0x61000000 and 4 MB from 0x73000000. No two addresses
+ * share a place (modulo 1 MB, the longest DSP image would lie over its boot loader). */
+enum { DEV_PART = 4 << 20 };
+static uint8_t g_dev_shm[2 * DEV_PART];
 static uint8_t g_tx_mem[102400];                 /* the TX buffer: 25,600 samples (S2_TX_MAX_SAMPLES) */
 static uint8_t g_pay[1024];                      /* the data of the last splice or scheduler command */
 
 static size_t dev_shm_off(uint32_t addr) {
-    uint32_t rel = addr;
-    if (rel >= 0x61000000u) rel -= 0x61000000u;
-    return (size_t)(rel & ((uint32_t)(sizeof g_dev_shm) - 1u));
+    const uint32_t part = (uint32_t)DEV_PART;
+    if (addr >= 0x61000000u && addr - 0x61000000u < part) return (size_t)(addr - 0x61000000u);
+    assert(addr >= 0x73000000u && addr - 0x73000000u < part); /* nothing else is read or written here */
+    return (size_t)part + (size_t)(addr - 0x73000000u);
 }
 static uint32_t g_tune_words[11];
 static uint32_t g_post_cmd;
@@ -546,7 +550,7 @@ static void test_shm_unsent_retry_ok(void) {
     usb_sysfs_standalone_ap();
     g_bulk_out_fail = 1;
     uint8_t pay[8] = { 0 };
-    assert(s2_bridge_write_shm(0u, pay, sizeof pay, 800) == 0);
+    assert(s2_bridge_write_shm(0x61006000u, pay, sizeof pay, 800) == 0);
 }
 
 static void test_shm_bad_answer(void) {
