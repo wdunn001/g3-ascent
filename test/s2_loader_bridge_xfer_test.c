@@ -59,6 +59,7 @@ static int g_wrshm_short_once;
 static unsigned g_wrshm_short_n;
 static int g_rsp_status;
 static int g_sched_status;
+static int g_rsp_len_override;
 static uint64_t g_mono_us;
 
 static int real_open(const char *path, int flags, ...) {
@@ -82,6 +83,7 @@ static int test_open(const char *path, int flags, ...) {
 static int test_close(int fd) { return fd == FAKE_USB_FD ? 0 : close(fd); }
 
 static uint32_t rsp_len(void) {
+    if (g_rsp_len_override >= 0) return (uint32_t)g_rsp_len_override;
     if (g_req.cmd == FPVS_CMD_TUNE_5G) return (uint32_t)sizeof g_tune_words;
     if (g_req.cmd == FPVS_CMD_DSP_CTL) return 64u;
     if (g_req.cmd == FPVS_CMD_L1C_STAT) return 128u;
@@ -109,7 +111,11 @@ static int bulk_out(struct usbdevfs_bulktransfer *b) {
         if (g_wrshm_short_once) {
             g_wrshm_short_once = 0;
             const unsigned n = g_wrshm_short_n ? g_wrshm_short_n : 2u;
-            return (int)(n < b->len ? n : b->len);
+            const unsigned took = n < b->len ? n : b->len;
+            const size_t off = dev_shm_off(g_req.a0) + g_wr_off;
+            if (off + took <= sizeof g_shm) memcpy(g_shm + off, p, took);
+            g_wr_off += took;
+            return (int)took;
         }
         const size_t off = dev_shm_off(g_req.a0) + g_wr_off;
         if (off + b->len <= sizeof g_shm) memcpy(g_shm + off, p, b->len);
@@ -135,7 +141,8 @@ static int bulk_in(struct usbdevfs_bulktransfer *b) {
         return (int)n;
     }
     if (!g_have_req) {
-        errno = EAGAIN;
+        g_mono_us += (uint64_t)b->timeout * 1000u;
+        errno = ETIMEDOUT;
         return -1;
     }
     if (b->len >= 16u) {
@@ -232,6 +239,7 @@ static void sim_zero(void) {
     g_wrshm_short_once = 0;
     g_wrshm_short_n = 0;
     g_bridge_stale_ms = 0;
+    g_rsp_len_override = -1;
     g_mono_us = 0u;
     memset(g_shm, 0, sizeof g_shm);
     memset(g_tune_words, 0, sizeof g_tune_words);
@@ -257,14 +265,18 @@ static void test_shm_4096_chunk(void) {
     assert(memcmp(got, pay, sizeof pay) == 0);
 }
 
-static void test_wrshm_partial_payload_fails(void) {
+static void test_wrshm_partial_payload_resumes(void) {
     sim_zero();
     usb_ap();
     g_wrshm_short_once = 1;
     g_wrshm_short_n = 4u;
     uint8_t pay[32];
     memset(pay, 0x7e, sizeof pay);
-    assert(s2_bridge_write_shm(0x61030000u, pay, sizeof pay, 400) < 0);
+    assert(s2_bridge_write_shm(0x61030000u, pay, sizeof pay, 400) == 0);
+    uint8_t got[32];
+    memset(got, 0, sizeof got);
+    assert(s2_bridge_read_shm(0x61030000u, got, sizeof got, 400) == 0);
+    assert(memcmp(got, pay, sizeof pay) == 0);
 }
 
 static void test_unsent_retry_then_ok(void) {
@@ -300,12 +312,10 @@ static void test_dsp_status_short_answer(void) {
     sim_zero();
     usb_ap();
     uint32_t w[16];
-    g_rsp_status = 0;
-    /* Fake returns len 64 for DSP_CTL in bridge; override by returning wrong got via zero payload path */
-    g_have_req = 0;
-    assert(s2_bridge_dsp_status(w, 200) == 0);
-    g_rsp_status = 1;
+    g_rsp_len_override = 60;
     assert(s2_bridge_dsp_status(w, 200) < 0);
+    g_rsp_len_override = 64;
+    assert(s2_bridge_dsp_status(w, 200) == 0);
 }
 
 int main(void) {
@@ -315,7 +325,7 @@ int main(void) {
     assert(mkdtemp(root) && chdir(root) == 0);
     test_tune_upper_inclusive();
     test_shm_4096_chunk();
-    test_wrshm_partial_payload_fails();
+    test_wrshm_partial_payload_resumes();
     test_unsent_retry_then_ok();
     test_sched_rejected();
     test_burst_check_ok();

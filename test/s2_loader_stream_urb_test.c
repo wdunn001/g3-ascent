@@ -1,6 +1,7 @@
 /*
  * s2_loader_stream_urb_test.c — FIQ stream reassembly over async USBDEVFS URBs
- * (short-wire slot, multi-chunk URB fill, callback abort). Fake IN/OUT bulk + URB.
+ * (short-wire slot normalization, full-slot multi-URB fill, callback abort).
+ * Fake IN/OUT bulk + URB.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -44,8 +45,9 @@ enum { FAKE_USB_FD = 152, MAX_PEND_URBS = 48 };
 static struct usbdevfs_urb *g_pending[MAX_PEND_URBS];
 static int g_pend_n;
 static struct { uint32_t magic, cmd, a0, a1; } g_stream_req;
+static uint8_t g_wire_frame[S2_FIQ_SLOT_BYTES];
+static size_t g_wire_frame_len;
 static size_t g_wire_send_len;
-static uint8_t g_wire_slot[S2_WIRE_WORDS];
 static size_t g_wire_off;
 static int g_stream_live;
 static uint64_t g_mono_us;
@@ -85,7 +87,14 @@ static int complete_in_urb(struct usbdevfs_urb *u) {
     }
     const size_t rem = g_wire_send_len - g_wire_off;
     const size_t n = (size_t)u->buffer_length < rem ? (size_t)u->buffer_length : rem;
-    memcpy(u->buffer, g_wire_slot + g_wire_off, n);
+    size_t out = 0u;
+    while (out < n) {
+        const size_t frame_off = (g_wire_off + out) % g_wire_frame_len;
+        size_t take = g_wire_frame_len - frame_off;
+        if (take > n - out) take = n - out;
+        memcpy((uint8_t *)u->buffer + out, g_wire_frame + frame_off, take);
+        out += take;
+    }
     g_wire_off += n;
     u->actual_length = (int)n;
     u->status = 0;
@@ -109,7 +118,7 @@ static int bulk_in(struct usbdevfs_bulktransfer *b) {
         rsp.status = 0u;
         const uint32_t n_frames = g_stream_req.a1;
         rsp.len = n_frames * S2_FIQ_SLOT_BYTES;
-        g_wire_send_len = (size_t)n_frames * (size_t)S2_WIRE_WORDS;
+        g_wire_send_len = (size_t)n_frames * g_wire_frame_len;
         g_wire_off = 0u;
         g_stream_live = 1;
         memcpy(b->data, &rsp, 16u);
@@ -145,7 +154,9 @@ static int test_ioctl(int fd, unsigned long req, ...) {
             return -1;
         }
         struct usbdevfs_urb **slot = (struct usbdevfs_urb **)arg;
-        struct usbdevfs_urb *u = g_pending[--g_pend_n];
+        struct usbdevfs_urb *u = g_pending[0];
+        memmove(g_pending, g_pending + 1, (size_t)(g_pend_n - 1) * sizeof(g_pending[0]));
+        g_pend_n--;
         if ((unsigned char)u->endpoint == (unsigned char)TG_S2DSP_USB_EP_IN)
             complete_in_urb(u);
         *slot = u;
@@ -209,20 +220,43 @@ static void usb_ap(void) {
 }
 
 static void build_short_wire_slot(void) {
-    memset(g_wire_slot, 0, sizeof g_wire_slot);
-    wr_le32(g_wire_slot + 28u, S2_FIQ_WORDS_BYTES);
-    memset(g_wire_slot + S2_WIRE_WORDS_TLM, 0x7a, S2_WIRE_TLM_BYTES);
-    wr_le32(g_wire_slot + S2_WIRE_WORDS - 4u, 0xcafebabeu);
+    memset(g_wire_frame, 0, sizeof g_wire_frame);
+    wr_le32(g_wire_frame + 28u, S2_FIQ_WORDS_BYTES);
+    memset(g_wire_frame + S2_WIRE_WORDS_TLM, 0x7a, S2_WIRE_TLM_BYTES);
+    wr_le32(g_wire_frame + S2_WIRE_WORDS - 4u, 0xcafebabeu);
+    g_wire_frame_len = S2_WIRE_WORDS;
+}
+
+static void build_full_slot_wire(void) {
+    memset(g_wire_frame, 0, sizeof g_wire_frame);
+    wr_le32(g_wire_frame + 28u, S2_FIQ_PAYLOAD_BYTES);
+    g_wire_frame[64u] = 0x41;
+    g_wire_frame[32000u] = 0x52;
+    g_wire_frame[40000u] = 0x63;
+    memset(g_wire_frame + S2_FIQ_TLM_OFF, 0x9b, S2_WIRE_TLM_BYTES);
+    wr_le32(g_wire_frame + S2_FIQ_SLOT_BYTES - 4u, 0xfacec0deu);
+    g_wire_frame_len = S2_FIQ_SLOT_BYTES;
 }
 
 static int g_cb_slots;
+static int g_expect_full_slot;
 static int count_cb(const uint8_t slot[S2_FIQ_SLOT_BYTES], void *ctx) {
     (void)ctx;
     g_cb_slots++;
-    assert(slot[S2_FIQ_TLM_OFF] == 0x7a);
-    uint32_t tail = (uint32_t)slot[S2_FIQ_SLOT_BYTES - 4u] | ((uint32_t)slot[S2_FIQ_SLOT_BYTES - 3] << 8) |
-                    ((uint32_t)slot[S2_FIQ_SLOT_BYTES - 2] << 16) | ((uint32_t)slot[S2_FIQ_SLOT_BYTES - 1] << 24);
-    assert(tail == 0xcafebabeu);
+    if (!g_expect_full_slot) {
+        assert(slot[S2_FIQ_TLM_OFF] == 0x7a);
+        uint32_t tail = (uint32_t)slot[S2_FIQ_SLOT_BYTES - 4u] | ((uint32_t)slot[S2_FIQ_SLOT_BYTES - 3] << 8) |
+                        ((uint32_t)slot[S2_FIQ_SLOT_BYTES - 2] << 16) | ((uint32_t)slot[S2_FIQ_SLOT_BYTES - 1] << 24);
+        assert(tail == 0xcafebabeu);
+    } else {
+        assert(slot[64u] == 0x41);
+        assert(slot[32000u] == 0x52);
+        assert(slot[40000u] == 0x63);
+        assert(slot[S2_FIQ_TLM_OFF] == 0x9b);
+        uint32_t tail = (uint32_t)slot[S2_FIQ_SLOT_BYTES - 4u] | ((uint32_t)slot[S2_FIQ_SLOT_BYTES - 3] << 8) |
+                        ((uint32_t)slot[S2_FIQ_SLOT_BYTES - 2] << 16) | ((uint32_t)slot[S2_FIQ_SLOT_BYTES - 1] << 24);
+        assert(tail == 0xfacec0deu);
+    }
     return 0;
 }
 
@@ -239,6 +273,7 @@ static void sim_reset(void) {
     g_wire_off = 0u;
     g_wire_send_len = 0u;
     g_cb_slots = 0;
+    g_expect_full_slot = 0;
 }
 
 int main(void) {
@@ -254,6 +289,14 @@ int main(void) {
     assert(s2_bridge_stream_fiq_cb(0u, 1u, count_cb, NULL, NULL, &got, 5000) == 0);
     assert(got == 1u && g_cb_slots == 1);
 
+    build_full_slot_wire();
+    sim_reset();
+    g_expect_full_slot = 1;
+    got = 0u;
+    assert(s2_bridge_stream_fiq_cb(0u, 1u, count_cb, NULL, NULL, &got, 5000) == 0);
+    assert(got == 1u && g_cb_slots == 1);
+
+    build_short_wire_slot();
     sim_reset();
     got = 0u;
     assert(s2_bridge_stream_fiq_cb(0u, 2u, abort_cb, NULL, NULL, &got, 5000) < 0);

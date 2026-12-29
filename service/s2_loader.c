@@ -645,12 +645,8 @@ static void bridge_drain(int fd, int ep_in, int wait_ms) {
     const uint64_t end = mono_us() + (uint64_t)wait_ms * 1000u;
     int any = 0;
     for (;;) {
-        if (usb_bulk(fd, ep_in, junk, (unsigned)sizeof junk, 20) >= 0)
-            any = 1;
-        else if (any || mono_us() >= end)
-            break;
-        else
-            usleep(20000); /* bulk IN timeout is 20 ms; mono_us must advance */
+        if (usb_bulk(fd, ep_in, junk, (unsigned)sizeof junk, 20) >= 0) any = 1;
+        else if (any || mono_us() >= end) break;
     }
 }
 
@@ -677,11 +673,7 @@ static int bridge_xfer_ex(uint32_t cmd, uint32_t a0, uint32_t a1,
                 while (sent < tx_len) {
                     unsigned chunk = (tx_len - sent > 4096u) ? 4096u : (unsigned)(tx_len - sent);
                     int k = usb_bulk(fd, ep_out, (const uint8_t *)tx_data + sent, chunk, 1500);
-                    if (k <= 0 || (unsigned)k < chunk) {
-                        ok = 0;
-                        fail = FPVS_FAIL_DATA;
-                        break;
-                    }
+                    if (k <= 0) { ok = 0; fail = FPVS_FAIL_DATA; break; }
                     sent += (size_t)k;
                 }
             }
@@ -1744,15 +1736,6 @@ void s2_fiq_slot_copy(uint8_t dst[S2_FIQ_SLOT_BYTES], const uint8_t src[S2_FIQ_S
     const size_t wire = slot_wire_bytes(src);
     memcpy(dst, src, wire);
     if (wire == S2_FIQ_SLOT_BYTES) return;
-    if (wire == S2_WIRE_WORDS) {
-        memcpy(dst + S2_FIQ_TLM_OFF, src + S2_WIRE_WORDS_TLM, S2_WIRE_TLM_BYTES);
-        memcpy(dst + S2_FIQ_SLOT_BYTES - 4u, src + S2_WIRE_WORDS - 4u, 4u);
-        return;
-    }
-    if (wire == FPVOS_BURST_SLOT) {
-        memcpy(dst + S2_FIQ_TLM_OFF, src + FPVOS_BURST_SLOT_TLM, S2_WIRE_TLM_BYTES);
-        memcpy(dst + S2_FIQ_SLOT_BYTES - 4u, src + FPVOS_BURST_SLOT - 4u, 4u);
-        return;
-    }
-    memcpy(dst + S2_FIQ_TLM_OFF, src + S2_FIQ_TLM_OFF - wire, S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
+    memcpy(dst + S2_FIQ_TLM_OFF, src + S2_FIQ_TLM_OFF, S2_WIRE_TLM_BYTES);
+    memcpy(dst + S2_FIQ_SLOT_BYTES - 4u, src + S2_FIQ_SLOT_BYTES - 4u, 4u);
 }

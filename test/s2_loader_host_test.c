@@ -1,8 +1,9 @@
 /*
  * s2_loader_host_test.c — Host tests for service/s2_loader.c: load-plan bounds, bridge
  * parameter checks, USB bridge transfer (fake device), SHM/DSP image staging validation,
- * FIQ slot wire formats, and scheduler telemetry parsing. Expectations follow include/
- * headers only. Compiles the loader with -D__ANDROID__ and sysfs/USB stand-ins.
+ * FIQ slot wire formats, and scheduler telemetry parsing. Expectations follow public
+ * headers/contracts, not local implementation quirks. Compiles the loader with
+ * -D__ANDROID__ and sysfs/USB stand-ins.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -68,6 +69,8 @@ static int g_rsp_bad_magic;
 static int g_rsp_bad_cmd;
 static int g_rdshm_corrupt;
 static uint64_t g_mono_us;
+static uint32_t g_rfc_reply_status;
+static uint32_t g_l1c_words[32];
 
 static int __system_property_set(const char *k, const char *v) {
     (void)k;
@@ -151,8 +154,12 @@ static int handle_bulk_out(struct usbdevfs_bulktransfer *b) {
             g_bulk_short_left--;
             const unsigned n = g_bulk_short_return;
             if (n == 0u) return 0;
-            if (b->len > n) b->len = n;
-            return (int)b->len;
+            const unsigned took = b->len > n ? n : b->len;
+            const size_t base = dev_shm_off(g_req.a0);
+            const size_t off = base + g_wrshm_got;
+            if (off + took <= sizeof g_dev_shm) memcpy(g_dev_shm + off, p, took);
+            g_wrshm_got += took;
+            return (int)took;
         }
         const size_t base = dev_shm_off(g_req.a0);
         const size_t off = base + g_wrshm_got;
@@ -197,6 +204,11 @@ static int handle_bulk_in(struct usbdevfs_bulktransfer *b) {
             if (g_rdshm_corrupt && n > 0u) dst[0] ^= 0xffu;
         } else if (g_post_cmd == FPVS_CMD_TUNE_5G) {
             memcpy(dst, (const uint8_t *)g_tune_words + g_post_off, n);
+        } else if (g_post_cmd == FPVS_CMD_RFC_SPLICE) {
+            uint32_t w[6] = { g_rfc_reply_status, 0, 0, 0, 0, 0 };
+            memcpy(dst, (const uint8_t *)w + g_post_off, n);
+        } else if (g_post_cmd == FPVS_CMD_L1C_STAT) {
+            memcpy(dst, (const uint8_t *)g_l1c_words + g_post_off, n);
         } else {
             memset(dst, 0, n);
         }
@@ -205,7 +217,8 @@ static int handle_bulk_in(struct usbdevfs_bulktransfer *b) {
         return (int)n;
     }
     if (!g_have_req) {
-        errno = EAGAIN;
+        g_mono_us += (uint64_t)b->timeout * 1000u;
+        errno = ETIMEDOUT;
         return -1;
     }
     if (b->len >= (unsigned)sizeof(struct fpvs_rsp_sim)) {
@@ -346,6 +359,11 @@ static void sim_reset(void) {
     g_fake_claim_fails = 0;
     g_usb_node_opens = 0;
     g_rdshm_corrupt = 0;
+    g_bridge_stale_ms = 0;
+    g_rfc_reply_status = 0u;
+    g_mono_us = 0u;
+    memset(g_tune_words, 0, sizeof g_tune_words);
+    memset(g_l1c_words, 0, sizeof g_l1c_words);
     memset(g_dev_shm, 0, sizeof g_dev_shm);
 }
 
@@ -458,22 +476,26 @@ static void test_shm_roundtrip(void) {
     assert(memcmp(got, pay, sizeof pay) == 0);
 }
 
-static void test_shm_short_write_fails(void) {
+static void test_shm_short_write_resumes(void) {
     sim_reset();
     usb_sysfs_standalone_ap();
     g_bulk_short_left = 1;
     g_bulk_short_return = 4u;
     uint8_t pay[32];
     memset(pay, 0x5a, sizeof pay);
-    assert(s2_bridge_write_shm(0x61002000u, pay, sizeof pay, 500) < 0);
+    assert(s2_bridge_write_shm(0x61002000u, pay, sizeof pay, 500) == 0);
+    uint8_t got[32];
+    memset(got, 0, sizeof got);
+    assert(s2_bridge_read_shm(0x61002000u, got, sizeof got, 500) == 0);
+    assert(memcmp(got, pay, sizeof pay) == 0);
 }
 
-static void test_shm_device_bulk_error(void) {
+static void test_shm_unsent_retry_ok(void) {
     sim_reset();
     usb_sysfs_standalone_ap();
     g_bulk_out_fail = 1;
     uint8_t pay[8] = { 0 };
-    assert(s2_bridge_write_shm(0u, pay, sizeof pay, 200) < 0);
+    assert(s2_bridge_write_shm(0u, pay, sizeof pay, 800) == 0);
 }
 
 static void test_shm_bad_answer(void) {
@@ -490,9 +512,12 @@ static void test_tune_5g_bounds(void) {
     sim_reset();
     usb_sysfs_standalone_ap();
     memset(g_tune_words, 0, sizeof g_tune_words);
-    g_tune_words[0] = 1944u;
+    g_tune_words[0] = 5130u - 3186u;
     s2_rx_stats st;
-    assert(s2_bridge_tune_5g(5130u, 0u, &st, 500) == 0);
+    assert(s2_bridge_tune_5g(5130u, 5u, &st, 500) == 0);
+    assert(g_req.cmd == FPVS_CMD_TUNE_5G);
+    assert(g_req.a0 == 5130u - 3186u);
+    assert(g_req.a1 == 5u);
     assert(st.cur_nf == 5130u - 3186u);
     g_rsp_status = 1;
     assert(s2_bridge_tune_5g(5800u, 0u, NULL, 500) < 0);
@@ -551,6 +576,17 @@ static void test_sched_and_rfc_arg_checks(void) {
     assert(s2_bridge_rfc_splice(0u, spi_ok, 1u, desc_ok, 5u, NULL, 100) < 0);
     assert(s2_bridge_rfc_splice(0u, spi_ok, 65u, desc_ok, 5u, NULL, 100) < 0);
     assert(s2_bridge_rfc_splice(0u, spi_ok, 2u, desc_ok, 4u, NULL, 100) < 0);
+
+    sim_reset();
+    usb_sysfs_standalone_ap();
+    g_rfc_reply_status = 1u;
+    s2_rfc_splice_res out;
+    memset(&out, 0, sizeof out);
+    assert(s2_bridge_rfc_splice(0x80000011u, spi_ok, 4u, desc_ok, 6u, &out, 500) == 0);
+    assert(g_req.cmd == FPVS_CMD_RFC_SPLICE);
+    assert(g_req.a0 == (4u | (6u << 16)));
+    assert(g_req.a1 == 0x80000011u);
+    assert(out.status == 1u);
 }
 
 static void test_tx_stage_bounds(void) {
@@ -562,6 +598,18 @@ static void test_tx_stage_bounds(void) {
     assert(s2_bridge_tx_stage_at(0x73100000u, iq, 3u, 100) < 0);
 }
 
+static int test_slot_cb(const uint8_t slot[S2_FIQ_SLOT_BYTES], void *ctx) {
+    (void)slot;
+    (void)ctx;
+    return 0;
+}
+
+static int test_pull_cb(void *ctx, s2_duplex_pkt *pkt) {
+    (void)ctx;
+    (void)pkt;
+    return 0;
+}
+
 static void test_stream_arg_checks(void) {
     assert(s2_bridge_stream_fiq_cb(0u, 0u, NULL, NULL, NULL, NULL, 100) < 0);
     assert(s2_bridge_stream_fiq_cb(0u, S2_FIQ_MAX_FRAMES + 1u,
@@ -569,9 +617,16 @@ static void test_stream_arg_checks(void) {
     uint8_t buf[S2_FIQ_SLOT_BYTES];
     assert(s2_bridge_stream_fiq(0u, 1u, NULL, sizeof buf, NULL, 100) < 0);
     assert(s2_bridge_stream_fiq(0u, 1u, buf, S2_FIQ_SLOT_BYTES - 1u, NULL, 100) < 0);
-    assert(s2_bridge_stream_duplex(0u, 0u, (s2_fiq_slot_cb)(void *)1, NULL, NULL, NULL, NULL, NULL, 100) < 0);
+    assert(s2_bridge_stream_duplex(0u, 0u, test_slot_cb, NULL, test_pull_cb, NULL, NULL, NULL, 100) < 0);
+    assert(s2_bridge_stream_duplex(0u, S2_DUPLEX_MAX_FRAMES + 1u,
+                                   test_slot_cb, NULL, test_pull_cb, NULL, NULL, NULL, 100) < 0);
+
+    sim_reset();
+    usb_sysfs_standalone_ap();
+    g_usb_node_opens = 0;
     assert(s2_bridge_stream_duplex(0u, S2_DUPLEX_CONTINUOUS,
-                                   (s2_fiq_slot_cb)(void *)1, NULL, NULL, NULL, NULL, NULL, 100) < 0);
+                                   test_slot_cb, NULL, test_pull_cb, NULL, NULL, NULL, 100) < 0);
+    assert(g_usb_node_opens > 0);
 }
 
 static void test_slot_wire_and_sched_tlm(void) {
@@ -590,32 +645,34 @@ static void test_slot_wire_and_sched_tlm(void) {
     memset(src + S2_WIRE_WORDS_TLM, 0x11, S2_WIRE_TLM_BYTES);
     wr_le32(src + S2_WIRE_WORDS - 4u, 0xaabbccddu);
     memset(src + S2_FIQ_TLM_OFF, 0xee, S2_WIRE_TLM_BYTES);
+    wr_le32(src + S2_FIQ_SLOT_BYTES - 4u, 0x11223344u);
     s2_fiq_slot_copy(dst, src);
-    assert(dst[S2_FIQ_TLM_OFF] == 0x11);
-    assert(le32_rd(dst + S2_FIQ_SLOT_BYTES - 4u) == 0xaabbccddu);
+    assert(dst[S2_FIQ_TLM_OFF] == 0xee);
+    assert(le32_rd(dst + S2_FIQ_SLOT_BYTES - 4u) == 0x11223344u);
 
     slot_set_pay_len(src, FPVOS_BURST_BYTES);
     memset(src + FPVOS_BURST_SLOT_TLM, 0x22, S2_WIRE_TLM_BYTES);
     wr_le32(src + FPVOS_BURST_SLOT - 4u, 0xdeadbeefu);
     memset(src + S2_FIQ_TLM_OFF, 0xee, S2_WIRE_TLM_BYTES);
+    wr_le32(src + S2_FIQ_SLOT_BYTES - 4u, 0x55667788u);
     s2_fiq_slot_copy(dst, src);
-    assert(dst[S2_FIQ_TLM_OFF] == 0x22);
-    assert(le32_rd(dst + S2_FIQ_SLOT_BYTES - 4u) == 0xdeadbeefu);
+    assert(dst[S2_FIQ_TLM_OFF] == 0xee);
+    assert(le32_rd(dst + S2_FIQ_SLOT_BYTES - 4u) == 0x55667788u);
 
     slot_set_pay_len(src, S2_FIQ_DDC_BYTES);
-    const size_t half = S2_FIQ_SLOT_BYTES / 2u;
-    memset(src + S2_FIQ_TLM_OFF - half, 0x33, S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
+    memset(src + S2_FIQ_TLM_OFF, 0x33, S2_WIRE_TLM_BYTES);
     s2_fiq_slot_copy(dst, src);
     assert(dst[S2_FIQ_TLM_OFF] == 0x33);
 
     slot_set_pay_len(src, S2_FIQ_SEEK_BYTES);
     memset(src + S2_WIRE_WORDS_TLM, 0x44, S2_WIRE_TLM_BYTES);
     wr_le32(src + S2_WIRE_WORDS - 4u, 0x5e000001u);
+    memset(src + S2_FIQ_TLM_OFF, 0x66, S2_WIRE_TLM_BYTES);
     s2_fiq_slot_copy(dst, src);
-    assert(dst[S2_FIQ_TLM_OFF] == 0x44);
+    assert(dst[S2_FIQ_TLM_OFF] == 0x66);
 
     slot_set_pay_len(src, S2_FIQ_BINS_BYTES);
-    memset(src + S2_FIQ_TLM_OFF - half, 0x55, S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
+    memset(src + S2_FIQ_TLM_OFF, 0x55, S2_WIRE_TLM_BYTES);
     s2_fiq_slot_copy(dst, src);
     assert(dst[S2_FIQ_TLM_OFF] == 0x55);
 
@@ -682,10 +739,15 @@ static void test_l1c_stat_null(void) {
     assert(s2_bridge_l1c_stat(NULL, 100) < 0);
     sim_reset();
     usb_sysfs_standalone_ap();
+    for (uint32_t i = 0; i < 32u; i++) g_l1c_words[i] = 0x100u + i;
     s2_l1c_stat st;
     memset(&st, 0, sizeof st);
     assert(s2_bridge_l1c_stat(&st, 500) == 0);
-    assert(st.magic == 0u && st.ipc_calls == 0u);
+    assert(st.magic == 0x100u);
+    assert(st.last_banks[3] == 0x10bu);
+    assert(st.rfc_sample[5] == 0x119u);
+    assert(st.ap_tx_ok == 0x11eu);
+    assert(st.ap_tx_err == 0x11fu);
 }
 
 static void test_tx_info_and_burst_helpers(void) {
@@ -712,8 +774,8 @@ int main(void) {
     test_bridge_open_errors();
     test_shm_arg_checks();
     test_shm_roundtrip();
-    test_shm_short_write_fails();
-    test_shm_device_bulk_error();
+    test_shm_short_write_resumes();
+    test_shm_unsent_retry_ok();
     test_shm_bad_answer();
     test_tune_5g_bounds();
     test_dsp_image_bounds();

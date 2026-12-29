@@ -1,5 +1,5 @@
 /*
- * s2_loader_slot_wire_test.c — FIQ slot normalization (s2_fiq_slot_copy) and AP
+ * s2_loader_slot_wire_test.c — FIQ slot copy invariants (s2_fiq_slot_copy) and AP
  * telemetry field layout in CMD_STREAM_DUPLEX slots, via the host stub build of
  * service/s2_loader.c (no Android/USB). Layout checks are from include/s2_loader.h.
  *
@@ -48,32 +48,29 @@ int main(void) {
     memset(src + S2_WIRE_WORDS_TLM, 0x5c, S2_WIRE_TLM_BYTES);
     wr_le32(src + S2_WIRE_WORDS - 4u, 0x0badf00du);
     memset(src + S2_FIQ_TLM_OFF, 0xa0, S2_WIRE_TLM_BYTES);
+    wr_le32(src + S2_FIQ_SLOT_BYTES - 4u, 0x12344321u);
     s2_fiq_slot_copy(dst, src);
-    assert(dst[S2_FIQ_TLM_OFF] == 0x5c);
-    assert(rd_le32(dst + S2_FIQ_SLOT_BYTES - 4u) == 0x0badf00du);
+    assert(dst[S2_FIQ_TLM_OFF] == 0xa0);
+    assert(rd_le32(dst + S2_FIQ_SLOT_BYTES - 4u) == 0x12344321u);
 
     slot_pay(src, FPVOS_BURST_BYTES);
     memset(src + FPVOS_BURST_SLOT_TLM, 0x6d, S2_WIRE_TLM_BYTES);
     wr_le32(src + FPVOS_BURST_SLOT - 4u, 0xc0ffee00u);
+    memset(src + S2_FIQ_TLM_OFF, 0x3d, S2_WIRE_TLM_BYTES);
+    wr_le32(src + S2_FIQ_SLOT_BYTES - 4u, 0x0f1e2d3cu);
     s2_fiq_slot_copy(dst, src);
-    assert(dst[S2_FIQ_TLM_OFF] == 0x6d);
-    assert(rd_le32(dst + S2_FIQ_SLOT_BYTES - 4u) == 0xc0ffee00u);
-
-    slot_pay(src, S2_FIQ_DDC_BYTES);
-    const size_t half = S2_FIQ_SLOT_BYTES / 2u;
-    memset(src + S2_FIQ_TLM_OFF - half, 0x7e, half);
-    s2_fiq_slot_copy(dst, src);
-    assert(dst[S2_FIQ_TLM_OFF] == 0x7e);
+    assert(dst[S2_FIQ_TLM_OFF] == 0x3d);
+    assert(rd_le32(dst + S2_FIQ_SLOT_BYTES - 4u) == 0x0f1e2d3cu);
 
     slot_pay(src, S2_FIQ_PAYLOAD_BYTES);
     src[8] = 0x42;
     s2_fiq_slot_copy(dst, src);
     assert(dst[8] == 0x42);
 
-    slot_pay(src, S2_FIQ_SEEK_BYTES);
-    memset(src + S2_WIRE_WORDS_TLM, 0x91, S2_WIRE_TLM_BYTES);
+    slot_pay(src, S2_FIQ_DDC_BYTES);
+    memset(src + S2_FIQ_TLM_OFF, 0x7e, S2_WIRE_TLM_BYTES);
     s2_fiq_slot_copy(dst, src);
-    assert(dst[S2_FIQ_TLM_OFF] == 0x91);
+    assert(dst[S2_FIQ_TLM_OFF] == 0x7e);
 
     uint32_t tlm[16];
     for (unsigned i = 0; i < 16u; i++) tlm[i] = i + 1u;
