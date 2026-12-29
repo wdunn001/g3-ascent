@@ -151,3 +151,5 @@ bash test/lane-a-test-reply.sh
 bash test/lane-a-test-air.sh
 # Join option and pair file parsers under ASan and UBSan
 bash test/lane-a-fuzz-join.sh
+# Error paths of the services, with injected failures
+bash test/lane-a-leaks.sh

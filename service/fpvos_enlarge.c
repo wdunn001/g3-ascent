@@ -49,18 +49,28 @@ int fpvos_enlarge_open(fpvos_enlarge *e, void *hal, int width) {
     memset(e, 0, sizeof *e);
     e->width = (uint32_t)width;
     int (*device_open)(void *, void **) = NULL;
+    int (*device_close)(void *) = NULL;
     int (*create)(void *, const uint8_t *, void **) = NULL;
     void *p = dlsym(hal, "duss_hal_2d_draw");
     memcpy(&e->draw, &p, sizeof p);
     p = dlsym(hal, "duss_hal_2d_device_open");
     memcpy(&device_open, &p, sizeof p);
+    /* int (void *dev), as OpenOFDM (openofdm.org) calls it on Goggles 3; not tried by this mod on a device. Taken as optional: a HAL without it
+     * keeps enlarging and keeps the handle, as before. Still open: an engine that did
+     * open is never released, also when the video fails to open after it. */
+    p = dlsym(hal, "duss_hal_2d_device_close");
+    memcpy(&device_close, &p, sizeof p);
     p = dlsym(hal, "duss_hal_2d_create_instance");
     memcpy(&create, &p, sizeof p);
     static uint64_t zero;
     static const uint8_t config[4] = { 0u, 1u, 1u }; /* the first: draw returns when it is done */
     void *dev = NULL;
     if (!e->draw || !device_open || !create || device_open(&zero, &dev) != 0) return -1;
-    return create(dev, config, &e->inst) == 0 ? 0 : -1;
+    if (create(dev, config, &e->inst) != 0) {
+        if (device_close) (void)device_close(dev);
+        return -1;
+    }
+    return 0;
 }
 
 int fpvos_enlarge_rows(fpvos_enlarge *e, void *to, void *from, int w, int from_y, int rows, int to_y) {
