@@ -31,12 +31,6 @@ int  burst_test_moving(const ar8030_burst_tables *t, int mcs, double size, doubl
                        uint8_t (*sent)[L]);
 void burst_test_turns(double carrier, double loud, const int32_t w[2][2], int symbol, uint32_t *turns, ar8030_ci16 dc[2]);
 
-static int rate_of(int mcs) {
-    for (int r = 0; r < AR8030_RATES_WIDE; r++)
-        if (ar8030_rates_wide[r] == mcs) return r + 1;
-    return -1;
-}
-
 /* k in 0..2 only fills head[]; soft planes stay zero (ar8030_burst_symbol early return). */
 static void test_cp_symbols_leave_soft_clear(void) {
     static ar8030_burst_tables t;
@@ -158,23 +152,24 @@ static void test_decode_zero_passes_head(void) {
     for (int p = 0; p < pairs; p++) CHECK(fpvos_burst_took(head[FPVOS_BURST_H_FAILS + p]) == 0u);
 }
 
-/* Soft slot index wraps at FPVOS_BURST_HALF: symbol d and d+12 share slot d % 12. */
+/* Soft slot index wraps at FPVOS_BURST_HALF: data d=0 and d=12 share slot 0; d=11 uses slot 11. */
 static void test_half_burst_soft_alias(void) {
     static ar8030_burst_tables t;
     static ar8030_burst_state st;
-    static ar8030_ci16 row[AR8030_BURST_TONES];
+    static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES];
+    static uint8_t sent[2 * WORDS][L];
     uint32_t turns[FPVOS_BURST_TURN_WORDS];
     ar8030_ci16 dc[2];
-    const int32_t w[2][2] = { { 12000, 0 }, { 4000, -3000 } };
+    const int32_t w[2][2] = { { 16384, 0 }, { (int32_t)(9000 * 0.6), (int32_t)(-9000 * 0.8) } };
 
     CHECK(ar8030_burst_tables_make(&t, 2) == 0);
-    burst_test_turns(0.0, 350.0, w, t.symbol, turns, dc);
+    CHECK(burst_test_make(&t, 6, 0, 28.0, 0.0, 400.0, 702u, x, sent) > LEAD);
+    burst_test_turns(0.0, 400.0, w, t.symbol, turns, dc);
     memset(&st, 0, sizeof st);
-    memset(row, 0, sizeof row);
+    const int sym0 = LEAD + 8 + t.fft / 32;
     for (int k = 0; k < 16; k++) {
-        for (int i = 0; i < t.tones; i += 97) row[i] = (ar8030_ci16){ 6000, -4000 };
+        ar8030_burst_row(&t, turns, dc, (const ar8030_ci16 (*)[2])x + sym0 + k * t.symbol, row);
         ar8030_burst_symbol(&t, &st, turns, k, row);
-        memset(row, 0, sizeof row);
     }
     int32_t e0 = 0, e_mid = 0;
     for (int i = 0; i < t.tones; i++) {

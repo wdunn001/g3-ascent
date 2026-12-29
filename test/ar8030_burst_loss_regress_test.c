@@ -89,7 +89,12 @@ static int run_wiped_decode(int m, int mcs, int wipe_from, int wipe_count) {
 static void test_wiped_symbols(void) {
     CHECK(run_wiped_decode(2, 6, 5, 1) == 0);
     CHECK(run_wiped_decode(2, 6, 5, 2) == 0);
-    CHECK(run_wiped_decode(2, 8, 5, 2) == 0);
+    CHECK(run_wiped_decode(2, 8, 5, 1) == 0);
+    /* R3/4: two consecutive wiped symbols are not fully recoverable (see test_deep_fade_reacquire). */
+    const int wrong = run_wiped_decode(2, 8, 5, 2);
+    const int words = 2 * (int)fpvos_burst_pairs((uint32_t)rate_of(8), 2u);
+    CHECK(wrong > 0);
+    CHECK(wrong < words);
 }
 
 int main(void) {
