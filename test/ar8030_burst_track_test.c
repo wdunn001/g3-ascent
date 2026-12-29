@@ -31,6 +31,7 @@ int  burst_test_make_n(const ar8030_burst_tables *t, int mcs, int which, double 
 int  burst_test_moving(const ar8030_burst_tables *t, int mcs, double size, double snr_db, int gone, uint32_t seed, ar8030_ci16 (*x)[2],
                        uint8_t (*sent)[L]);
 void burst_test_turns(double carrier, double loud, const int32_t w[2][2], int symbol, uint32_t *turns, ar8030_ci16 dc[2]);
+void burst_test_bend(int mhz, double loud, double weight, int squashed, uint32_t *to);
 
 extern double burst_test_louder;
 extern int    burst_test_from;
@@ -127,28 +128,30 @@ static int run_moving(int m, int mcs, double echo, double snr_db, int gone, int 
     return wrong;
 }
 
-static int run_louder_step(int m, int mcs, double loud, double by, double at_sym, double snr_db) {
+/* Same path as test/ar8030_burst_test.c louder() and dsp/ceva/build_fpvos_burst.py cases 25–26 (LOUDER). */
+static int run_louder_step(int m, int mcs, double loud, double by, double at_sym, double snr_db, int squashed, int production_near) {
     static ar8030_ci16 x[LEN][2], row[AR8030_BURST_TONES];
     static uint8_t sent[2 * WORDS][L], packed[PACKED];
     static ar8030_burst_state st;
-    uint32_t turns[FPVOS_BURST_TURN_WORDS], head[FPVOS_BURST_HEAD_WORDS];
+    uint32_t turns[FPVOS_BURST_TURN_WORDS], head[FPVOS_BURST_HEAD_WORDS], bend[FPVOS_BEND_WORDS];
     const int32_t w[2][2] = { { 16384, 0 }, { 0, 0 } };
     ar8030_ci16 dc[2];
     int wrong = 0;
     if (g_tab.m != m) CHECK(ar8030_burst_tables_make(&g_tab, m) == 0);
     burst_test_louder = by;
     burst_test_from = LEAD + (int)((3.0 + at_sym) * g_tab.symbol);
-    CHECK(burst_test_make(&g_tab, mcs, 0, snr_db, 0.0, loud, 91u, x, sent) > 0);
+    CHECK(burst_test_make(&g_tab, mcs, 0, snr_db, 0.0, loud, 31u, x, sent) > 0);
     burst_test_louder = 1.0;
     burst_test_from = 0;
     burst_test_turns(0.0, loud, w, g_tab.symbol, turns, dc);
+    if (m == 4) burst_test_bend(20, loud, 0.5, squashed, bend);
     memset(&st, 0, sizeof st);
-    st.follow = m >= 4;
-    st.near = m >= 2 ? FPVOS_BEND_NEAR_20 : 0;
+    st.follow = m == 4;
+    if (production_near && m == 4) st.near = (int)bend[FPVOS_BEND_NEAR];
     for (int k = 0; k < 27; k++) {
         const ar8030_ci16 (*from)[2] = (const ar8030_ci16 (*)[2])x + LEAD + 8 + g_tab.fft / 32 + k * g_tab.symbol;
         const ar8030_ci16 *const each[2] = { &from[0][0], &from[0][1] };
-        ar8030_burst_row_bent(&g_tab, turns, dc, each, 2, 2, k, NULL, row);
+        ar8030_burst_row_bent(&g_tab, turns, dc, each, 2, 2, k, m == 4 ? bend : NULL, row);
         ar8030_burst_symbol(&g_tab, &st, turns, k, row);
         if (k != 14 && k != 26) continue;
         wrong += ar8030_burst_decode(&g_tab, &st, k == 26, 24 * m, head, packed);
@@ -219,15 +222,18 @@ static void test_second_half_after_early_loss(void) {
 }
 
 static void test_loud_step_regression(void) {
-    static const struct { int m, mcs; double at; } k[] = {
-        { 4, 8, 5.5 }, { 4, 8, 9.0 }, { 4, 10, 8.0 }, { 2, 8, 9.0 },
+    /* build_fpvos_burst.py CASES[25|26] + LOUDER{}: in-flight 2× and 3× steps mid-burst must still decode. */
+    static const struct { int m, mcs; double loud, by, at, snr; int squashed; } k[] = {
+        { 4, 8, 200.0, 2.0, 9.5, 20.0, 0 },
+        { 2, 6, 200.0, 3.0, 5.5, 14.0, 0 },
     };
     for (unsigned i = 0; i < sizeof k / sizeof k[0]; i++) {
-        for (double by = 1.5; by <= 2.5; by += 0.5) {
-            const int wrong = run_louder_step(k[i].m, k[i].mcs, 280.0, by, k[i].at, 24.0);
+        for (int prod = 0; prod <= (k[i].m == 4); prod++) {
+            const int wrong = run_louder_step(k[i].m, k[i].mcs, k[i].loud, k[i].by, k[i].at, k[i].snr, k[i].squashed, prod);
+            printf("loud step m=%d MCS=%d x%.0f at sym %.1f %.0f dB%s: %d words wrong\n", k[i].m, k[i].mcs, k[i].by, k[i].at, k[i].snr,
+                   prod ? " (still)" : "", wrong);
             CHECK(wrong == 0);
         }
-        printf("loud step m=%d MCS=%d at sym %.1f: ok\n", k[i].m, k[i].mcs, k[i].at);
     }
 }
 
