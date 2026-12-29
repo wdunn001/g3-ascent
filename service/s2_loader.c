@@ -11,6 +11,14 @@
 #include "fpvos_bins_sched.h"
 #include "fpvos_bridge_cmd.h"
 
+#ifdef FPVOS_S2_FUZZ_USB
+#include "fpvos_s2_fuzz.h"
+struct s2_fuzz_usb_hit s2_fuzz_usb_hit;
+#define S2_FUZZ_HIT(F) (s2_fuzz_usb_hit.F)++
+#else
+#define S2_FUZZ_HIT(F) ((void)0)
+#endif
+
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -48,15 +56,30 @@ _Static_assert(S2_FIQ_WORDS_OFF + 16u <= S2_WIRE_WORDS_TLM && S2_WIRE_WORDS_TLM 
 /* A slot's size on USB, by its head. What our DSP image has worked on is short. */
 static size_t slot_wire_bytes(const uint8_t *slot) {
     const uint32_t n = rd_le32(slot + 28u);
-    if (n == S2_FIQ_WORDS_BYTES || n == S2_FIQ_SEEK_BYTES) return S2_WIRE_WORDS;
-    if (n == S2_FIQ_BURST_BYTES) return FPVOS_BURST_SLOT;
-    return n == S2_FIQ_DDC_BYTES || n == S2_FIQ_BINS_BYTES ? S2_FIQ_SLOT_BYTES / 2u : S2_FIQ_SLOT_BYTES;
+    if (n == S2_FIQ_WORDS_BYTES || n == S2_FIQ_SEEK_BYTES) {
+        S2_FUZZ_HIT(wire_words);
+        return S2_WIRE_WORDS;
+    }
+    if (n == S2_FIQ_BURST_BYTES) {
+        S2_FUZZ_HIT(wire_burst);
+        return FPVOS_BURST_SLOT;
+    }
+    if (n == S2_FIQ_DDC_BYTES || n == S2_FIQ_BINS_BYTES) {
+        S2_FUZZ_HIT(wire_half);
+        return S2_FIQ_SLOT_BYTES / 2u;
+    }
+    S2_FUZZ_HIT(wire_full);
+    return S2_FIQ_SLOT_BYTES;
 }
 
 /* 16 scheduler telemetry words (+4 AP extras from CMD_SCHED_CTL), see fpvos_tx_sched.h. */
 static void sched_tlm_parse(const uint32_t *w, size_t nwords, s2_sched_tlm *out) {
     memset(out, 0, sizeof *out);
-    if (nwords < 16u) return;
+    if (nwords < 16u) {
+        S2_FUZZ_HIT(sched_short);
+        return;
+    }
+    S2_FUZZ_HIT(sched_base);
     out->cur_gen = w[0];   out->next_tx = w[1];   out->next_frac = w[2]; out->consume_seq = w[3];
     out->fires = w[4];     out->misses = w[5];    out->late = w[6];
     out->last_bb28 = w[7]; out->last_wait = w[8]; out->last_slot = w[9];
@@ -67,6 +90,7 @@ static void sched_tlm_parse(const uint32_t *w, size_t nwords, s2_sched_tlm *out)
     out->slot_seq_lo[0] = (w[15] >> 8) & 0x3fffu;
     out->slot_seq_lo[1] = (w[15] >> 22) & 0x3ffu;
     if (nwords >= 20u) {
+        S2_FUZZ_HIT(sched_ext);
         out->duplex_writes = w[16]; out->duplex_rejects = w[17];
         out->txdfe_hold = w[18];    out->heartbeat = w[19];
     }
@@ -645,8 +669,10 @@ static void bridge_drain(int fd, int ep_in, int wait_ms) {
     const uint64_t end = mono_us() + (uint64_t)wait_ms * 1000u;
     int any = 0;
     for (;;) {
-        if (usb_bulk(fd, ep_in, junk, (unsigned)sizeof junk, 20) >= 0) any = 1;
-        else if (any || mono_us() >= end) break;
+        if (usb_bulk(fd, ep_in, junk, (unsigned)sizeof junk, 20) >= 0) {
+            any = 1;
+            S2_FUZZ_HIT(xfer_drain);
+        } else if (any || mono_us() >= end) break;
     }
 }
 
@@ -686,6 +712,11 @@ static int bridge_xfer_ex(uint32_t cmd, uint32_t a0, uint32_t a1,
                 }
                 ok = rn == (int)sizeof rsp &&
                      rsp.magic == FPVS_MAGIC && rsp.cmd == cmd && rsp.len <= rx_cap;
+                if (rn == (int)sizeof rsp) {
+                    if (rsp.magic != FPVS_MAGIC) S2_FUZZ_HIT(xfer_fail_magic);
+                    else if (rsp.cmd != cmd) S2_FUZZ_HIT(xfer_fail_cmd);
+                    else if (rsp.len > rx_cap) S2_FUZZ_HIT(xfer_fail_len);
+                }
             }
             if (ok && rsp.len > 0u && rx_data) {
                 size_t got = 0u;
@@ -693,22 +724,32 @@ static int bridge_xfer_ex(uint32_t cmd, uint32_t a0, uint32_t a1,
                 while (got < rsp.len) {
                     unsigned chunk = (rsp.len - got > 16384u) ? 16384u : (unsigned)(rsp.len - got);
                     int k = usb_bulk(fd, ep_in, (uint8_t *)rx_data + got, chunk, 4000);
-                    if (k == 0 && ++zlp_skips <= 8) continue;
+                    if (k == 0 && ++zlp_skips <= 8) {
+                        S2_FUZZ_HIT(xfer_zlp);
+                        continue;
+                    }
                     if (k <= 0) { ok = 0; break; }
                     got += (size_t)k;
                 }
             }
             close(fd);
             if (ok) {
+                S2_FUZZ_HIT(xfer_ok);
                 if (out_len) *out_len = rsp.len;
                 if (out_status) *out_status = rsp.status;
+                if (rsp.status != 0u) S2_FUZZ_HIT(xfer_status);
                 if (rsp.status == 0u || out_status != NULL) return 0;
                 if (!fpvs_cmd_repeats(cmd, a0)) return -1;
             } else {
                 fprintf(stderr, "s2_loader: bridge_xfer cmd=%u a0=0x%x a1=0x%x fail %d (rsp magic=0x%x cmd=%u st=0x%x len=%u)\n",
                         cmd, a0, a1, fail, rsp.magic, rsp.cmd, rsp.status, rsp.len);
-                if (fail == FPVS_FAIL_DATA) g_bridge_stale_ms = FPVS_DATA_GIVE_UP_MS;
-                else if (fail == FPVS_FAIL_ANSWER) g_bridge_stale_ms = 1;
+                if (fail == FPVS_FAIL_DATA) {
+                    S2_FUZZ_HIT(xfer_fail_data);
+                    g_bridge_stale_ms = FPVS_DATA_GIVE_UP_MS;
+                } else if (fail == FPVS_FAIL_ANSWER) {
+                    S2_FUZZ_HIT(xfer_fail_answer);
+                    g_bridge_stale_ms = 1;
+                }
                 if (!fpvs_cmd_again(cmd, a0, fail)) return -1;
             }
         }
@@ -1116,15 +1157,18 @@ int s2_bridge_stream_duplex(uint32_t ant_select, uint32_t n_frames,
 static void slot_unfold(uint8_t slot[S2_FIQ_SLOT_BYTES], size_t wire) {
     if (wire == S2_FIQ_SLOT_BYTES) return;
     if (wire == S2_WIRE_WORDS) {
+        S2_FUZZ_HIT(unfold_words);
         memcpy(slot + S2_FIQ_TLM_OFF, slot + S2_WIRE_WORDS_TLM, S2_WIRE_TLM_BYTES);
         memcpy(slot + S2_FIQ_SLOT_BYTES - 4u, slot + S2_WIRE_WORDS - 4u, 4u);
         return;
     }
     if (wire == FPVOS_BURST_SLOT) {
+        S2_FUZZ_HIT(unfold_burst);
         memcpy(slot + S2_FIQ_TLM_OFF, slot + FPVOS_BURST_SLOT_TLM, S2_WIRE_TLM_BYTES);
         memcpy(slot + S2_FIQ_SLOT_BYTES - 4u, slot + FPVOS_BURST_SLOT - 4u, 4u);
         return;
     }
+    S2_FUZZ_HIT(unfold_shift);
     memcpy(slot + S2_FIQ_TLM_OFF, slot + S2_FIQ_TLM_OFF - wire, S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
 }
 
@@ -1294,6 +1338,7 @@ static int stream_impl(uint32_t cmd, uint32_t ant_select, uint32_t n_frames,
                         slot_unfold(slot_buf, wire);
                         slot_fill = 0u;
                         got_frames++;
+                        S2_FUZZ_HIT(stream_slots);
                         if (cb(slot_buf, ctx) != 0) {
                             aborted = 1;
                             break;
@@ -1736,6 +1781,15 @@ void s2_fiq_slot_copy(uint8_t dst[S2_FIQ_SLOT_BYTES], const uint8_t src[S2_FIQ_S
     const size_t wire = slot_wire_bytes(src);
     memcpy(dst, src, wire);
     if (wire == S2_FIQ_SLOT_BYTES) return;
-    memcpy(dst + S2_FIQ_TLM_OFF, src + S2_FIQ_TLM_OFF, S2_WIRE_TLM_BYTES);
-    memcpy(dst + S2_FIQ_SLOT_BYTES - 4u, src + S2_FIQ_SLOT_BYTES - 4u, 4u);
+    if (wire == S2_WIRE_WORDS) {
+        memcpy(dst + S2_FIQ_TLM_OFF, src + S2_WIRE_WORDS_TLM, S2_WIRE_TLM_BYTES);
+        memcpy(dst + S2_FIQ_SLOT_BYTES - 4u, src + S2_WIRE_WORDS - 4u, 4u);
+        return;
+    }
+    if (wire == FPVOS_BURST_SLOT) {
+        memcpy(dst + S2_FIQ_TLM_OFF, src + FPVOS_BURST_SLOT_TLM, S2_WIRE_TLM_BYTES);
+        memcpy(dst + S2_FIQ_SLOT_BYTES - 4u, src + FPVOS_BURST_SLOT - 4u, 4u);
+        return;
+    }
+    memcpy(dst + S2_FIQ_TLM_OFF, src + S2_FIQ_TLM_OFF - wire, S2_FIQ_SLOT_BYTES - S2_FIQ_TLM_OFF);
 }
