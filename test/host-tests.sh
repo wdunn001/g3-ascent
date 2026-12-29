@@ -149,3 +149,5 @@ bash test/lane-a-test-wide.sh
 bash test/lane-a-test-burst.sh
 bash test/lane-a-test-reply.sh
 bash test/lane-a-test-air.sh
+# Join option and pair file parsers under ASan and UBSan
+bash test/lane-a-fuzz-join.sh
