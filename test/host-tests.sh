@@ -159,5 +159,5 @@ bash test/lane-a-fuzz-rec.sh
 bash test/lane-a-fuzz-usb.sh
 # The session: settings, data files and command line under ASan and UBSan
 bash test/lane-a-fuzz-session.sh
-# The ring and sample queue between the USB and control threads, under TSan
+# The join command with all its threads, the ring and sample queue between two of them, and the session's supervisor, under TSan
 bash test/lane-a-tsan.sh

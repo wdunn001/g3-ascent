@@ -1,7 +1,7 @@
 /*
  * fpvos_thread_tsan_test.c — the USB reader thread against the control thread in fpvos_join_reader.c (the recorded ring and
- * the sample queue), under TSan or as a stress test. fpvos_join.c itself is only compiled, not run: its order queue and its
- * other threads are not exercised.
+ * the sample queue), under TSan or as a stress test: these two alone, as fast as they go. fpvos_join_threads_test.c has the whole of
+ * fpvos_join.c with all its threads.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
