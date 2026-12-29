@@ -2,7 +2,8 @@
  * fpvos_session_cmd_exhaustive_test.c — cmd_session() exit paths, restarts, and stock restore.
  *
  * Receiver letters (TEST_STEPS): R radio, T stream, N none, P pairing, L lost, E screen, G setting,
- * V no mode, M moved, C crash after load, S until stopped.
+ * V no mode, M moved, B moved to a channel there is not, X moved without saying where, H no temperatures,
+ * C crash after load, S until stopped, K until stopped and then killed before it puts DJI's firmware back.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -13,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -79,6 +81,8 @@ static int receiver_exit(char step) {
     case 'E': return FPVOS_END_SCREEN;
     case 'G': return FPVOS_END_SETTING;
     case 'V': return FPVOS_END_NO_MODE;
+    case 'H': return FPVOS_END_NO_TEMPS;
+    case 'X': return FPVOS_END_MOVED;
     case 'M': {
         char to[240];
         assert(fpvos_run_file(to, sizeof to, TG_FPVOS_MOVE_FILE) == 0);
@@ -109,7 +113,8 @@ static int receiver(void) {
         signal(SIGSEGV, SIG_DFL);
         raise(SIGSEGV);
     }
-    while (step == 'S' && !g_stop) usleep(1000);
+    while ((step == 'S' || step == 'K') && !g_stop) usleep(1000);
+    if (step == 'K') raise(SIGKILL);
     if (step != 'C') assert(fpvos_radio_stock() == 0);
     return receiver_exit(step);
 }
@@ -138,6 +143,8 @@ static pid_t start_session(const char *steps, int pair) {
     const pid_t pid = fork();
     if (pid == 0) {
         signal(SIGTERM, on_signal);
+        alarm(100); /* not inherited; and it ends with a parent that failed */
+        (void)prctl(PR_SET_PDEATHSIG, SIGTERM);
         char *av[] = { (char *)"fpvos_view", (char *)"session", pair ? (char *)"--pair" : NULL, NULL };
         const int argc = pair ? 3 : 2;
         if (!pair) av[2] = NULL;
@@ -182,10 +189,12 @@ static void one_step_then_user_stop(char letter, int expect_exit) {
     g_stop = 0;
     const pid_t pid = start_session(steps, 0);
     until_events("jlsjl");
+    assert(noted_channel() == (letter == 'M' ? 24 : 15));
     kill(pid, SIGTERM);
     assert(session_exit(pid) == expect_exit);
-    assert(strstr(events(), "s") != NULL);
+    assert(!strcmp(events(), "jlsjls")); /* the second receiver's load is undone too */
     assert(!has(TG_FPVOS_RADIO_FILE));
+    assert(!has(TG_FPVOS_MOVE_FILE) && !has(TG_FPVOS_CHANNEL_FILE));
     assert(!locked());
 }
 
@@ -201,16 +210,48 @@ static void every_restart_exit_stocks_on_clean_child(void) {
     assert(session_exit(start_session("E", 0)) == 1);
     assert(!strcmp(events(), "jls"));
     assert(!has(TG_FPVOS_RADIO_FILE));
+    status_has("The screen is in use");
+
+    /* no temperatures, no transmitter: not started again */
+    assert(session_exit(start_session("H", 0)) == 1);
+    assert(!strcmp(events(), "jls"));
+    assert(!has(TG_FPVOS_RADIO_FILE) && !locked());
+    status_has("temperature");
 }
 
-static void crash_restart_then_supervisor_stock(void) {
+/* The receiver dies while it is being stopped, its firmware still on the radio: the supervisor puts DJI's back */
+static void killed_while_stopping_supervisor_stocks(void) {
+    g_stop = 0;
+    pid_t pid = start_session("K", 0);
+    until_events("jl");
+    kill(pid, SIGTERM);
+    assert(session_exit(pid) == 0);
+    assert(!strcmp(events(), "jls"));
+    assert(!has(TG_FPVOS_RADIO_FILE) && !has(TG_HOME_STATUS) && !locked());
+
+    /* and says so when it cannot, also after a stop the user asked for */
+    setenv("TEST_STOCK_FAIL", "1", 1);
+    pid = start_session("K", 0);
+    until_events("jl");
+    kill(pid, SIGTERM);
+    assert(session_exit(pid) == 1);
+    unsetenv("TEST_STOCK_FAIL");
+    assert(!strcmp(events(), "jl"));
+    assert(has(TG_FPVOS_RADIO_FILE) && !locked()); /* what the preload looks for */
+    status_has("Radio not restored");
+    char radio[240];
+    assert(fpvos_run_file(radio, sizeof radio, TG_FPVOS_RADIO_FILE) == 0 && unlink(radio) == 0);
+}
+
+static void crash_restart_then_clean_stop(void) {
     g_stop = 0;
     const pid_t pid = start_session("CS", 0);
     until_events("jljl"); /* one crash, one clean restart through load */
     kill(pid, SIGTERM);
     assert(session_exit(pid) == 0);
-    assert(!strcmp(events(), "jljls"));
+    assert(!strcmp(events(), "jljls")); /* by the second receiver */
     assert(!has(TG_FPVOS_RADIO_FILE));
+    assert(!locked());
 }
 
 static void four_failures_give_up_and_stock(void) {
@@ -300,6 +341,11 @@ static void leave_file_ends_session(void) {
     close(open(leave, O_WRONLY | O_CREAT, 0644));
     const pid_t pid = start_session("S", 0);
     until_events("jl");
+    /* The old file was for an earlier session: several polls later this one still runs */
+    usleep(1000000);
+    assert(!strcmp(events(), "jl"));
+    assert(!has(TG_FPVOS_LEAVE_FILE));
+    assert(waitpid(pid, NULL, WNOHANG) == 0);
     close(open(leave, O_WRONLY | O_CREAT, 0644));
     until_events("jls");
     assert(session_exit(pid) == 0);
@@ -313,6 +359,22 @@ static void malformed_move_treated_as_lost(void) {
     assert(noted_channel() == 15);
     kill(pid, SIGTERM);
     assert(session_exit(pid) == 0);
+}
+
+/* A move file of an earlier session, and a receiver that says it moved without writing one */
+static void stale_move_not_followed(void) {
+    char move[240];
+    assert(fpvos_run_file(move, sizeof move, TG_FPVOS_MOVE_FILE) == 0);
+    FILE *f = fopen(move, "w");
+    assert(f && fputs("24\n", f) >= 0 && fclose(f) == 0);
+    g_stop = 0;
+    const pid_t pid = start_session("X", 0);
+    until_events("jlsjl");
+    assert(noted_channel() == 15);
+    kill(pid, SIGTERM);
+    assert(session_exit(pid) == 0);
+    assert(!strcmp(events(), "jlsjls"));
+    assert(!has(TG_FPVOS_MOVE_FILE));
 }
 
 static void pair_mode_uses_bind_once(void) {
@@ -351,18 +413,6 @@ static void clean_stop_clears_home_status(void) {
     assert(access(status, F_OK) != 0);
 }
 
-/* One crashed child leaves radio marked; default follow-up child stocks on stop. */
-static void lone_crash_step_retries_then_stocks(void) {
-    g_stop = 0;
-    const pid_t pid = start_session("C", 0);
-    until_events("jljl");
-    kill(pid, SIGTERM);
-    assert(session_exit(pid) == 0);
-    assert(!strcmp(events(), "jljls"));
-    assert(!has(TG_FPVOS_RADIO_FILE));
-    assert(!locked());
-}
-
 int main(int argc, char **argv) {
     signal(SIGALRM, on_alarm);
     alarm(170);
@@ -385,7 +435,8 @@ int main(int argc, char **argv) {
 
     g_stock_rc = 0;
     every_restart_exit_stocks_on_clean_child();
-    crash_restart_then_supervisor_stock();
+    crash_restart_then_clean_stop();
+    killed_while_stopping_supervisor_stocks();
     four_failures_give_up_and_stock();
     radio_never_loaded_no_supervisor_stock();
     stock_restore_failure_surfaces();
@@ -393,10 +444,10 @@ int main(int argc, char **argv) {
     claim_while_running_refused();
     leave_file_ends_session();
     malformed_move_treated_as_lost();
+    stale_move_not_followed();
     pair_mode_uses_bind_once();
     supervisor_sigkill_stocks_radio();
     clean_stop_clears_home_status();
-    lone_crash_step_retries_then_stocks();
 
     snprintf(conf, sizeof conf, "rm -rf '%s'", root);
     assert(system(conf) == 0);

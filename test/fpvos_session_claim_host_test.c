@@ -36,11 +36,12 @@ static void on_alarm(int s) {
     _exit(124);
 }
 
-static int g_load_rc = -1, g_stock_rc, g_stock_wait = -1, g_stock_calls;
+static int g_load_rc = -1, g_load_calls, g_stock_rc, g_stock_wait = -1, g_stock_calls;
 
 int s2_radio_load_volatile(const s2_load_plan *plan, const volatile int *stop) {
     (void)plan;
     (void)stop;
+    g_load_calls++;
     return g_load_rc;
 }
 
@@ -54,6 +55,15 @@ static void path_of(char *out, size_t cap, const char *name) {
     assert(fpvos_run_file(out, cap, name) == 0);
 }
 
+static void text_of(const char *path, char *out, size_t cap) {
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    assert(fd >= 0);
+    const ssize_t n = read(fd, out, cap - 1);
+    assert(n >= 0);
+    out[n] = 0;
+    close(fd);
+}
+
 /* fpvos_radio_claim() in a child; NULL if it claimed and still runs. */
 static const char *claim_holder(pid_t *holder) {
     static char why[120];
@@ -61,6 +71,7 @@ static const char *claim_holder(pid_t *holder) {
     assert(pipe(p) == 0);
     const pid_t pid = fork();
     if (pid == 0) {
+        alarm(30); /* not inherited: it must not outlive a parent that failed */
         close(p[0]);
         const char *w = "";
         const int r = fpvos_radio_claim(&w);
@@ -89,6 +100,14 @@ static void run_file_bounds(void) {
     assert(fpvos_run_file(buf, sizeof buf, "") == 0);
     assert(buf[strlen(buf) - 1] == '/');
 
+    /* the last size that fits, with its end, and the first that does not */
+    char want[320];
+    const int n = snprintf(want, sizeof want, "%s/fpvos/%s", g_root, TG_FPVOS_LOCK_FILE);
+    assert(n > 0 && (size_t)n < sizeof want);
+    assert(fpvos_run_file(buf, (size_t)n + 1u, TG_FPVOS_LOCK_FILE) == 0 && !strcmp(buf, want));
+    assert(fpvos_run_file(buf, (size_t)n, TG_FPVOS_LOCK_FILE) == -1);
+    assert(fpvos_run_file(buf, 0, TG_FPVOS_LOCK_FILE) == -1);
+
     char longname[300];
     memset(longname, 'z', sizeof longname - 1);
     longname[sizeof longname - 1] = 0;
@@ -113,6 +132,18 @@ static const char *claim_once(void) {
     int st;
     assert(waitpid(pid, &st, 0) == pid && WIFEXITED(st));
     return WEXITSTATUS(st) ? why : NULL;
+}
+
+/* Something that is not a file is where the lock belongs */
+static void claim_without_lock_file(void) {
+    char dir[400], lock[400];
+    path_of(dir, sizeof dir, "");
+    path_of(lock, sizeof lock, TG_FPVOS_LOCK_FILE);
+    assert(mkdir(dir, 0755) == 0 && mkdir(lock, 0755) == 0);
+    const char *w = claim_once();
+    assert(w && !strcmp(w, "cannot create the lock file"));
+    assert(rmdir(lock) == 0);
+    assert(!claim_once());
 }
 
 static void claim_contention_and_release(void) {
@@ -170,18 +201,38 @@ static void peer_locks(void) {
 
 static void radio_load_stock_contract(void) {
     char radio[400];
-    g_load_rc = -1;
+    path_of(radio, sizeof radio, TG_FPVOS_RADIO_FILE);
     g_stock_rc = 0;
     g_stock_calls = 0;
-    assert(fpvos_radio_load(NULL, &g_stop) != 0);
+
+    /* Without the claim: refused although the loader itself would succeed, and nothing noted */
+    g_load_rc = 0;
+    g_load_calls = 0;
+    assert(!fpvos_radio_claimed());
+    assert(fpvos_radio_load(NULL, &g_stop) == -1);
+    assert(g_load_calls == 0);
+    assert(access(radio, F_OK) != 0);
 
     const char *w = "";
     assert(fpvos_radio_claim(&w) == 0);
     assert(fpvos_radio_claimed());
 
+    /* The note cannot be written: the preload could not recover the radio, so it is not loaded */
+    assert(mkdir(radio, 0755) == 0);
+    assert(fpvos_radio_load(NULL, &g_stop) == -1);
+    assert(g_load_calls == 0);
+    assert(rmdir(radio) == 0);
+
+    g_load_rc = -1;
     assert(fpvos_radio_load(NULL, &g_stop) != 0);
-    path_of(radio, sizeof radio, TG_FPVOS_RADIO_FILE);
+    assert(g_load_calls == 1);
     assert(access(radio, F_OK) == 0); /* volatile load failed: marker stays until stock restore */
+
+    /* It holds the boot id, by which the preload knows a note from before a restart */
+    char mark[80], boot[80];
+    text_of("/proc/sys/kernel/random/boot_id", boot, sizeof boot);
+    text_of(radio, mark, sizeof mark);
+    assert(*boot && !strcmp(mark, boot));
 
     g_load_rc = 0;
     assert(fpvos_radio_load(NULL, &g_stop) == 0);
@@ -205,22 +256,61 @@ static void radio_load_stock_contract(void) {
     assert(access(radio, F_OK) != 0);
 }
 
-static void log_cap_truncates(void) {
-    char logpath[400], tmpl[] = "/tmp/fpvos_logcap_XXXXXX";
-    const int tfd = mkstemp(tmpl);
-    assert(tfd >= 0);
-    assert(lseek(tfd, (off_t)TG_FPVOS_LOG_MAX_BYTES + 4096, SEEK_SET) == (off_t)TG_FPVOS_LOG_MAX_BYTES + 4096);
-    assert(write(tfd, "x", 1) == 1);
-    assert(dup2(tfd, STDOUT_FILENO) >= 0);
-    close(tfd);
+/* Nothing before fpvos_session_status_on(); signal bars 0..4, -1: none */
+static void status_file(void) {
+    char status[400], text[1024], big[600];
+    path_of(status, sizeof status, TG_HOME_STATUS);
+    fpvos_session_status("green", "early", "y", "z", 2);
+    assert(access(status, F_OK) != 0);
 
     fpvos_session_status_on();
-    path_of(logpath, sizeof logpath, TG_HOME_STATUS);
-    fpvos_session_status("green", "x", "y", "z", 2);
+    fpvos_session_status("green", "Linked", "CH 15", "On", 0);
+    text_of(status, text, sizeof text);
+    assert(strstr(text, "tone=green\n") && strstr(text, "value=Linked\n") && strstr(text, "detail=CH 15\n"));
+    assert(strstr(text, "short=On\n") && strstr(text, "level=0\n"));
+    fpvos_session_status("amber", "Linked", "CH 15", "On", 4);
+    text_of(status, text, sizeof text);
+    assert(strstr(text, "tone=amber\n") && strstr(text, "level=4\n"));
+    fpvos_session_status("red", "Off", "CH 15", "Off", -1);
+    text_of(status, text, sizeof text);
+    assert(strstr(text, "tone=red\n") && !strstr(text, "level="));
+
+    /* one that does not fit is not stored in part */
+    memset(big, 'z', sizeof big - 1);
+    big[sizeof big - 1] = 0;
+    fpvos_session_status("green", "Linked", big, "On", 1);
+    text_of(status, text, sizeof text);
+    assert(strstr(text, "tone=red\n") && !strstr(text, "zzz"));
+}
+
+static off_t size_after_cap(off_t size) {
     struct stat st;
-    assert(fstat(STDOUT_FILENO, &st) == 0 && (off_t)st.st_size > (off_t)TG_FPVOS_LOG_MAX_BYTES);
+    assert(ftruncate(STDOUT_FILENO, size) == 0);
     fpvos_session_log_cap();
-    assert(fstat(STDOUT_FILENO, &st) == 0 && st.st_size == 0);
+    assert(fstat(STDOUT_FILENO, &st) == 0);
+    return st.st_size;
+}
+
+/* After status_file(): the cap is for a session, which has its status on */
+static void log_cap_truncates(void) {
+    const off_t max = TG_FPVOS_LOG_MAX_BYTES;
+    char tmpl[] = "/tmp/fpvos_logcap_XXXXXX";
+    const int tfd = mkstemp(tmpl);
+    assert(tfd >= 0);
+    fflush(stdout);
+    const int out = dup(STDOUT_FILENO);
+    assert(out >= 0 && dup2(tfd, STDOUT_FILENO) >= 0);
+    close(tfd);
+
+    assert(size_after_cap(0) == 0);
+    assert(size_after_cap(1) == 1);
+    assert(size_after_cap(max - 1) == max - 1);
+    assert(size_after_cap(max) == max);
+    assert(size_after_cap(max + 1) == 0);
+    assert(size_after_cap(2 * max) == 0);
+
+    assert(dup2(out, STDOUT_FILENO) >= 0);
+    close(out);
     unlink(tmpl);
 }
 
@@ -230,9 +320,11 @@ int main(void) {
     assert(mkdtemp(g_root));
     g_load_rc = g_stock_rc = 0;
     run_file_bounds();
+    claim_without_lock_file();
     peer_locks();
     claim_contention_and_release();
     radio_load_stock_contract();
+    status_file();
     log_cap_truncates();
     char cmd[96];
     snprintf(cmd, sizeof cmd, "rm -rf '%s'", g_root);

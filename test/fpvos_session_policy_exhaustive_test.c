@@ -33,6 +33,9 @@ static void again_terminal(void) {
     assert(again_expect(0, FPVOS_END_STOPPED, 0, 0, 0));
     assert(again_expect(0, FPVOS_END_SCREEN, 1, 0, 0));
     assert(again_expect(3, FPVOS_END_STOPPED, 99999, 0, 3));
+    /* nobody measures the temperatures: the transmitter stays off, however long the receiver ran */
+    assert(again_expect(0, FPVOS_END_NO_TEMPS, 0, 0, 0));
+    assert(again_expect(0, FPVOS_END_NO_TEMPS, FPVOS_SESSION_STEADY_MS, 0, 0));
 }
 
 static void again_air_paths_reset_fails(void) {
@@ -52,7 +55,7 @@ static void again_failure_budget(void) {
     assert(again_expect(3, FPVOS_END_RADIO, 0, 0, 4));
 
     assert(again_expect(0, 19, 0, 1, 1));       /* below FPVOS_END_RADIO */
-    assert(again_expect(0, FPVOS_END_MOVED + 1, 0, 1, 1)); /* above known ends */
+    assert(again_expect(0, FPVOS_END_NO_TEMPS + 1, 0, 1, 1)); /* above known ends */
     assert(again_expect(0, -1, 0, 1, 1));       /* waitpid error from supervisor */
 }
 
