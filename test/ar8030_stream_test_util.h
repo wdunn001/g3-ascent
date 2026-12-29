@@ -1,8 +1,8 @@
 /*
  * ar8030_stream_test_util.h — wire builders for ar8030_stream host tests.
  *
- * Record layout per include/ar8030_stream.h. How the XOR folds the bytes past the last whole word is
- * not said there: ar8030_test_payload_xor() does what the validator does.
+ * Record layout per include/ar8030_stream.h. The XOR is over 32-bit words, and the header does not say what
+ * becomes of bytes past the last whole one, so the payloads made here are whole words.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -11,15 +11,14 @@
 
 #include "ar8030_stream.h"
 
+#include <assert.h>
 #include <string.h>
 
 static inline uint32_t ar8030_test_payload_xor(const uint8_t *pay, size_t pay_len) {
+    assert(pay_len % 4u == 0u);
     uint32_t x = 0u;
-    const size_t full_words = pay_len & ~(size_t)3u;
-    for (size_t i = 0u; i < pay_len; i++) {
-        const unsigned shift = (i < full_words) ? (unsigned)(8u * (i & 3u)) : 0u;
-        x ^= (uint32_t)pay[i] << shift;
-    }
+    for (const uint8_t *w = pay; w != pay + pay_len; w += 4)
+        x ^= (uint32_t)w[0] | ((uint32_t)w[1] << 8) | ((uint32_t)w[2] << 16) | ((uint32_t)w[3] << 24);
     return x;
 }
 
@@ -91,19 +90,20 @@ static inline size_t ar8030_test_key_payload(uint8_t *pay, size_t cap) {
     return n;
 }
 
-/* One slice NAL with its start code. In the decoder's access unit it is 11 bytes (4 of start code, 7 of NAL),
- * and ar8030_test_key_payload() is 16 (VPS 4 + 3, IDR 4 + 5). Only a picture's first slice has `first_slice`. */
-static inline size_t ar8030_test_slice_payload(uint8_t *pay, size_t cap, int first_slice, int idr) {
-    if (cap < 11u) return 0u;
-    pay[0] = 0;
-    pay[1] = 0;
-    pay[2] = 0;
-    pay[3] = 1;
-    pay[4] = (uint8_t)((idr ? 19u : 1u) << 1);
-    pay[5] = 1;
-    pay[6] = (uint8_t)(first_slice ? 0x80u : 0x40u);
-    memset(pay + 7, (uint8_t)(0x30u + (idr ? 1u : 0u)), 4u);
-    return 11u;
+#define AR8030_TEST_SLICE_LEN 12u
+
+/* One P slice with its start code; `tag` tells it from the others. Only a picture's first slice has `first_slice`. */
+static inline size_t ar8030_test_slice_payload(uint8_t *pay, size_t cap, int first_slice, uint8_t tag) {
+    const uint8_t nal[AR8030_TEST_SLICE_LEN] = { 0, 0, 0, 1, 1u << 1, 1, first_slice ? 0x80u : 0x40u,
+                                                 tag, tag, tag, tag, tag };
+    if (cap < sizeof nal) return 0u;
+    memcpy(pay, nal, sizeof nal);
+    return sizeof nal;
 }
+
+/* What the decoder must get for the payloads above, written out by hand */
+#define AR8030_TEST_KEY_AU 0, 0, 0, 1, 0x40, 1, 0x0c, 0, 0, 0, 1, 0x26, 1, 0x80, 0xaa, 0xbb
+#define AR8030_TEST_FIRST_AU(t) 0, 0, 0, 1, 2, 1, 0x80, t, t, t, t, t
+#define AR8030_TEST_LATER_AU(t) 0, 0, 0, 1, 2, 1, 0x40, t, t, t, t, t
 
 #endif /* FPVOS_AR8030_STREAM_TEST_UTIL_H */
