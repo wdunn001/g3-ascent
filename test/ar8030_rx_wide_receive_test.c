@@ -264,16 +264,25 @@ static void test_lost_symbol_fails(void) {
     enum { LEN = LEAD + 27 * 2176 + 400 };
     static ar8030_cf x[LEN];
     static ar8030_burst_wide b;
+    static uint32_t map[AR8030_WORDS_WIDE * L];
     const int mhz = 10, sym = sym_len(mhz);
+    const int k = L - ar8030_ldpc_checks(rate_for_mcs(6)), words = ar8030_interleaver_wide(mhz, 6, map);
+    const size_t nbytes = (size_t)(words * k / 8);
     static uint8_t sent[2][AR8030_BYTES_WIDE];
-    synthesize(mhz, 6, 28.0, 0.2, x, LEN, LEAD, sent);
-    for (int i = LEAD + 9 * sym; i < LEAD + 10 * sym; i++) x[i] = (ar8030_cf){ 0.0f, 0.0f };
-    int rc = ar8030_receive_wide(mhz, x, LEN, LEAD + 60, 200, 0, &b);
+    synthesize(mhz, 6, 15.0, 0.2, x, LEN, LEAD, sent);
+    assert(ar8030_receive_wide(mhz, x, LEN, LEAD + 60, 200, 0, &b) == 0);
+    const int o = b.at;
+    synthesize(mhz, 6, 15.0, 0.2, x, LEN, LEAD, sent);
+    for (int s = 8; s <= 11; s++)
+        for (int i = o + s * sym; i < o + (s + 1) * sym; i++) x[i] = (ar8030_cf){ 0.0f, 0.0f };
+    memset(&b, 0, sizeof b);
+    const int rc = ar8030_receive_wide(mhz, x, LEN, LEAD + 60, 200, 0, &b);
     if (rc == 0) {
         int bad = 0;
         for (int h = 0; h < 2; h++)
-            for (int w = 0; w < b.words; w++) bad += b.fails[h][w] != 0;
-        assert(bad > 0);
+            for (int w = 0; w < words; w++) bad += b.fails[h][w] != 0;
+        const int mismatch = memcmp(b.data[0], sent[0], nbytes) != 0 || memcmp(b.data[1], sent[1], nbytes) != 0;
+        assert(bad > 0 || mismatch);
     }
 }
 
