@@ -147,15 +147,22 @@ static void test_receive_invalid_mhz(void) {
 }
 
 static void test_receive_buffer_too_short(void) {
-    static ar8030_cf x[4096];
+    enum { LEN = LEAD + 27 * 2176 + 400 };
+    static ar8030_cf x[LEN];
     static ar8030_burst_wide b;
-    memset(&b, 0, sizeof b);
-    memset(x, 0, sizeof x);
+    static uint8_t sent[2][AR8030_BYTES_WIDE];
     static const int mhz_tab[] = { 10, 20, 40 };
     for (size_t m = 0; m < sizeof mhz_tab / sizeof mhz_tab[0]; m++) {
         const int mhz = mhz_tab[m];
-        const int need = burst_need(mhz);
-        assert(ar8030_receive_wide(mhz, x, need - 1, LEAD, 0, 0, &b) == -1);
+        const int at = LEAD + 60, reach = 200;
+        synthesize(mhz, 8, 26.0, -0.4, x, LEN, LEAD, sent);
+        memset(&b, 0, sizeof b);
+        assert(ar8030_receive_wide(mhz, x, LEN, at, reach, 0, &b) == 0);
+        const int o = b.at, sym = sym_len(mhz), need = o + 27 * sym;
+        memset(&b, 0, sizeof b);
+        assert(ar8030_receive_wide(mhz, x, need - 1, at, reach, 0, &b) == -1);
+        memset(&b, 0, sizeof b);
+        assert(ar8030_receive_wide(mhz, x, need, at, reach, 0, &b) == 0);
         assert(ar8030_receive_wide(mhz, x, 0, 0, 0, 0, &b) == -1);
     }
 }
@@ -197,12 +204,44 @@ static void test_receive_reach_and_coherence(void) {
 static void test_pair_passes_default(void) {
     enum { LEN = LEAD + 27 * 2176 + 400 };
     static ar8030_cf x[LEN];
-    static ar8030_burst_wide b0, b6;
+    static ar8030_burst_wide b1, b6;
     static uint8_t sent[2][AR8030_BYTES_WIDE];
-    synthesize(10, 8, 26.0, -0.4, x, LEN, LEAD, sent);
-    assert(ar8030_receive_wide(10, x, LEN, LEAD + 60, 200, 0, &b0) == 0);
+    static uint32_t map[AR8030_WORDS_WIDE * L];
+    const int k = L - ar8030_ldpc_checks(AR8030_LDPC_R34), words = ar8030_interleaver_wide(10, 8, map);
+    const size_t nbytes = (size_t)(words * k / 8);
+    g_seed = 0xa341316cu;
+    synthesize(10, 8, 17.0, -0.4, x, LEN, LEAD, sent);
+    {
+        const int sym = sym_len(10);
+        for (int i = LEAD + 12 * sym; i < LEAD + 13 * sym; i++) {
+            x[i].re *= 0.12f;
+            x[i].im *= 0.12f;
+        }
+    }
+    memset(&b1, 0, sizeof b1);
+    memset(&b6, 0, sizeof b6);
+    assert(ar8030_receive_wide(10, x, LEN, LEAD + 60, 200, 1, &b1) == 0);
     assert(ar8030_receive_wide(10, x, LEN, LEAD + 60, 200, 6, &b6) == 0);
-    assert(b0.mcs == 8 && b6.mcs == 8);
+    assert(b1.mcs == 8 && b6.mcs == 8);
+    int pass1 = 0, pass6 = 0, fail1 = 0, fail6 = 0;
+    for (int h = 0; h < 2; h++) {
+        for (int w = 0; w < words / 2; w++) {
+            pass1 += b1.passes[h][w];
+            pass6 += b6.passes[h][w];
+        }
+        for (int w = 0; w < words; w++) {
+            fail1 += b1.fails[h][w];
+            fail6 += b6.fails[h][w];
+        }
+    }
+    assert(pass6 > pass1 || fail1 > fail6 || memcmp(b1.data[0], b6.data[0], nbytes) != 0 || memcmp(b1.data[1], b6.data[1], nbytes) != 0);
+    g_seed = 0x9e3779b9u;
+    memset(&b1, 0, sizeof b1);
+    memset(&b6, 0, sizeof b6);
+    synthesize(10, 8, 26.0, -0.4, x, LEN, LEAD, sent);
+    assert(ar8030_receive_wide(10, x, LEN, LEAD + 60, 200, 0, &b1) == 0);
+    assert(ar8030_receive_wide(10, x, LEN, LEAD + 60, 200, 6, &b6) == 0);
+    assert(memcmp(b1.data[0], b6.data[0], nbytes) == 0 && memcmp(b1.data[1], b6.data[1], nbytes) == 0);
 }
 
 static void test_mhz_switch_clears_tables(void) {

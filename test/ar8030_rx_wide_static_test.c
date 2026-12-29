@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 #include "ar8030_rx_wide.h"
+#include "ar8030_rx_wide_tones_indep.h"
 
 #include <assert.h>
 #include <stdio.h>
@@ -78,61 +79,6 @@ static void test_interleaver_word_counts(void) {
     assert(ar8030_interleaver_wide(30, 6, map) == 0);
 }
 
-/* Independent reimplementation of ar8030_tones_wide() from rx_wide.c comments + architecture.md. */
-static void oracle_tones_wide(int mhz, uint16_t *pilots, int8_t *signs, uint16_t *data, uint8_t *in_phase, uint8_t *quadrature) {
-    const int places = mhz == 10 ? 866 : mhz == 20 || mhz == 40 ? 1730 : 0;
-    const int mid = places / 2;
-    const int np = mhz == 10 ? 48 : mhz >= 20 ? 96 : 0;
-    const int nd = mhz == 10 ? 768 : mhz >= 20 ? 1536 : 0;
-    const int start = mhz >= 20 ? 0 : 96;
-    const int before = mhz >= 20 ? 432 : 0;
-    assert(places && np && nd);
-    uint8_t a[PERIOD] = { 0, 1, 0, 1, 1, 0, 1, 1, 1, 1, 0 }, b[PERIOD] = { 0, 0, 0, 1, 0, 1, 1, 1, 0, 0, 0 };
-    for (int i = 11; i < PERIOD; i++) {
-        a[i] = (uint8_t)(a[i - 2] ^ a[i - 3] ^ a[i - 10] ^ a[i - 11]);
-        b[i] = (uint8_t)(b[i - 11] ^ b[i - 2]);
-    }
-    for (int s = 0; s < SYM; s++) {
-        const int j = s + 2, p = j / 2, even = j % 2 == 0;
-        const int phi = even ? 1903 + 1364 * p / 3 : 1903 + 1364 * (p - 1) / 3 - (p % 3 == 1);
-        const int parity = even ? p % 3 != 2 : p % 3 == 2;
-        int m = 0, n_p = 0, n_d = 0;
-        for (int t = 1 - mid; t < mid; t++) {
-            if (t == 0) continue;
-            if ((t + 864) % 9 == (8 + 3 * p) % 9) {
-                if ((t + 864) % 2 == parity && n_p < np) {
-                    pilots[s * np + n_p] = (uint16_t)(t + mid);
-                    signs[s * np + n_p++] = a[(phi + start + m) % PERIOD] ? 1 : -1;
-                }
-                m++;
-            } else {
-                const uint8_t q = b[(t - s - before + PERIOD) % PERIOD];
-                data[s * nd + n_d] = (uint16_t)(t + mid);
-                quadrature[s * nd + n_d] = q;
-                in_phase[s * nd + n_d++] = (uint8_t)(q ^ (s % 2 == 0));
-            }
-        }
-        assert(n_p == np && n_d == nd);
-    }
-}
-
-static void test_tones_wide_vs_oracle(void) {
-    static uint16_t gp[SYM * P], gd[SYM * D], ep[SYM * P], ed[SYM * D];
-    static int8_t gs[SYM * P], es[SYM * P];
-    static uint8_t gi[SYM * D], gq[SYM * D], ei[SYM * D], eq[SYM * D];
-    static const int mhz_tab[] = { 10, 20, 40 };
-    for (size_t m = 0; m < sizeof mhz_tab / sizeof mhz_tab[0]; m++) {
-        const int mhz = mhz_tab[m];
-        const ar8030_width *w = ar8030_width_of(mhz);
-        ar8030_tones_wide(mhz, gp, gs, gd, gi, gq);
-        oracle_tones_wide(mhz, ep, es, ed, ei, eq);
-        assert(memcmp(gp, ep, (size_t)SYM * w->pilots * sizeof(uint16_t)) == 0);
-        assert(memcmp(gs, es, (size_t)SYM * w->pilots * sizeof(int8_t)) == 0);
-        assert(memcmp(gd, ed, (size_t)SYM * w->data * sizeof(uint16_t)) == 0);
-        assert(memcmp(gi, ei, (size_t)SYM * w->data) == 0);
-        assert(memcmp(gq, eq, (size_t)SYM * w->data) == 0);
-    }
-}
 
 /* Invalid mhz must not touch output buffers (regression for NULL width deref). */
 static void test_tones_wide_invalid_mhz(void) {
@@ -186,80 +132,6 @@ static void test_marks_20m(void) {
     }
 }
 
-static void sym_pilot_rule(int s, int *phi, int *parity, int *want9) {
-    const int j = s + 2, p = j / 2, even = j % 2 == 0;
-    *phi = even ? 1903 + 1364 * p / 3 : 1903 + 1364 * (p - 1) / 3 - (p % 3 == 1);
-    *parity = even ? p % 3 != 2 : p % 3 == 2;
-    *want9 = (8 + 3 * p) % 9;
-}
-
-/* LFSR sign index for the pilot on tone t (5 MHz grid, start 144 per ar8030_gen_pilots_5m / architecture.md). */
-static int pilot_lfsr_idx_5m(int s, int t_pilot) {
-    int phi, parity, want9;
-    sym_pilot_rule(s, &phi, &parity, &want9);
-    int m = 0;
-    for (int t = -216; t <= 216; t++) {
-        if (t == 0) continue;
-        if (((t % 9) + 9) % 9 != want9) continue;
-        if ((t & 1) == parity && t == t_pilot) return (phi + 144 + m) % PERIOD;
-        m++;
-    }
-    return -1;
-}
-
-/* Same tone offset at 10 MHz (twice the tones, same subcarrier numbering); sign start 96. */
-static int pilot_lfsr_idx_10m(int s, int t_pilot) {
-    const ar8030_width *wd = ar8030_width_of(10);
-    int phi, parity, want9;
-    sym_pilot_rule(s, &phi, &parity, &want9);
-    int m = 0;
-    for (int t = 1 - wd->mid; t < wd->mid; t++) {
-        if (t == 0) continue;
-        if ((t + 864) % 9 != want9) continue;
-        if ((t + 864) % 2 == parity && t == t_pilot) return (phi + 96 + m) % PERIOD;
-        m++;
-    }
-    return -1;
-}
-
-/* 10 MHz doubles tone count with the same offset-from-DC index; pilot signs advance from 96 not 144 (architecture.md). */
-static void test_pilot_sign_phase_vs_5m(void) {
-    static uint8_t lfsr[PERIOD];
-    static uint16_t wide_p[SYM * P], gen_p[SYM * P];
-    static int8_t wide_s[SYM * P], gen_s[SYM * P];
-    const ar8030_width *w = ar8030_width_of(10);
-    lfsr[0] = 0;
-    lfsr[1] = 1;
-    lfsr[2] = 0;
-    lfsr[3] = 1;
-    lfsr[4] = 1;
-    lfsr[5] = 0;
-    lfsr[6] = 1;
-    lfsr[7] = 1;
-    lfsr[8] = 1;
-    lfsr[9] = 1;
-    lfsr[10] = 0;
-    for (int i = 11; i < PERIOD; i++) lfsr[i] = (uint8_t)(lfsr[i - 2] ^ lfsr[i - 3] ^ lfsr[i - 10] ^ lfsr[i - 11]);
-    ar8030_gen_pilots_5m(gen_p, gen_s, NULL);
-    ar8030_tones_wide(10, wide_p, wide_s, NULL, NULL, NULL);
-    for (int s = 0; s < SYM; s++) {
-        for (int k = 0; k < AR8030_WIDE_PILOTS; k++) {
-            const int t5 = ar8030_tone_5m((int)gen_p[s * AR8030_WIDE_PILOTS + k]);
-            const int i5 = pilot_lfsr_idx_5m(s, t5);
-            const int i10 = pilot_lfsr_idx_10m(s, t5);
-            assert(i5 >= 0 && i10 >= 0);
-            assert(gen_s[s * AR8030_WIDE_PILOTS + k] == (lfsr[i5] ? 1 : -1));
-            int hits = 0;
-            for (int j = 0; j < w->pilots; j++) {
-                const int t_wide = (int)wide_p[s * w->pilots + j] - w->mid;
-                if (t_wide != t5) continue;
-                hits++;
-                assert(wide_s[s * w->pilots + j] == (lfsr[i10] ? 1 : -1));
-            }
-            assert(hits == 1);
-        }
-    }
-}
 
 static void test_interleaver_perm(void) {
     static uint32_t at[AR8030_WORDS_WIDE * L];
@@ -286,12 +158,11 @@ int main(void) {
     test_width_of();
     test_rates_table();
     test_interleaver_word_counts();
-    test_tones_wide_vs_oracle();
+    ar8030_test_tones_independent();
     test_tones_wide_invalid_mhz();
     test_tones_wide_places();
     test_marks_10m();
     test_marks_20m();
-    test_pilot_sign_phase_vs_5m();
     test_interleaver_perm();
     puts("ar8030_rx_wide_static_test: ok");
     return 0;
