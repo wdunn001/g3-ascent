@@ -111,10 +111,62 @@ static void test_extract_noise_floor(void) {
     const ar8030_cf *ant[AR8030_MAX_ANT] = { buf };
     ar8030_cf *sout[AR8030_MAX_ANT] = { sym };
     float noise[AR8030_MAX_ANT];
+    for (size_t i = 0; i < AR8030_DL_SYMBOLS * AR8030_TONES_5M; i++) sym[i] = (ar8030_cf){ 1.0f, 1.0f };
     EXPECT_EQ(ar8030_extract_symbols_5m(ant, 1, total, 0, 0.0f, sout, noise), 0);
-    EXPECT(noise[0] >= 1e-12f);
+    EXPECT_NEAR(noise[0], 1e-12f, 1e-15f); /* silence: the least it says, so that nothing is divided by 0 */
+    for (size_t i = 0; i < AR8030_DL_SYMBOLS * AR8030_TONES_5M; i++) EXPECT(sym[i].re == 0.0f && sym[i].im == 0.0f);
     free(buf);
     free(sym);
+}
+
+/* A burst of known tones, its carrier 0.2 tones and then 3 whole ones more off, on two antennas, the second fainter and with noise. The
+ * timing is found on them together, the tones come back, and the noise is what the guard bins hold. */
+static void test_burst_back_to_tones(void) {
+    enum { N = AR8030_TONES_5M, SYMS = AR8030_DL_SYMBOLS, LEAD = 77, LEN = LEAD + (int)SYMS * (int)AR8030_SYM_5M + 60 };
+    static ar8030_cf sent[SYMS * N], air[2][LEN], got[2][SYMS * N], bins[SYMS * 512], tones[SYMS * N];
+    const double level[2] = { 1.0, 0.25 }, eps = 0.2, sigma = 0.004;
+    for (int i = 0; i < (int)SYMS * N; i++)
+        sent[i] = (ar8030_cf){ ar8030_harness_random() >> 31 ? 1.0f : -1.0f, ar8030_harness_random() >> 31 ? 1.0f : -1.0f };
+    for (int whole = 0; whole < 4; whole += 3) {
+        for (int i = 0; i < LEN; i++) for (int a = 0; a < 2; a++) {
+            double g[2] = { -6.0, -6.0 };
+            for (int k = 0; k < 24; k++) g[k & 1] += ar8030_harness_random() / 4294967296.0;
+            air[a][i] = (ar8030_cf){ (float)(a * sigma * g[0]), (float)(a * sigma * g[1]) };
+        }
+        for (int s = 0; s < (int)SYMS; s++) {
+            ar8030_cf z[512];
+            memset(z, 0, sizeof z);
+            for (int i = 0; i < N; i++) z[(i < N / 2 ? i - N / 2 : i - N / 2 + 1) & 511] = sent[s * N + i];
+            ar8030_ifft(z, 512);
+            for (int i = 0; i < (int)AR8030_SYM_5M; i++) {
+                const int n = s * (int)AR8030_SYM_5M + i;
+                const ar8030_cf v = z[(i - (int)AR8030_CP_5M) & 511];
+                const double at = 2.0 * PI_D * (eps + whole) * n / 512.0, c = cos(at), d = sin(at);
+                for (int a = 0; a < 2; a++) {
+                    air[a][LEAD + n].re += (float)(level[a] * (v.re * c - v.im * d));
+                    air[a][LEAD + n].im += (float)(level[a] * (v.re * d + v.im * c));
+                }
+            }
+        }
+        const ar8030_cf *ant[AR8030_MAX_ANT] = { air[0], air[1] };
+        ar8030_cf *out[AR8030_MAX_ANT] = { got[0], got[1] };
+        float noise[AR8030_MAX_ANT] = { 0.0f }, found = 9.0f;
+        int off = -1;
+        EXPECT_EQ(ar8030_cp_sync_5m(ant, 2, LEN, 40, 60, &off, &found), 0);
+        EXPECT_EQ(off, LEAD);
+        EXPECT_NEAR(found, eps, 0.002); /* the part of a tone: whole ones do not show in the prefixes */
+        if (!whole) {
+            EXPECT_EQ(ar8030_extract_symbols_5m(ant, 2, LEN, LEAD, (float)eps, out, noise), 0);
+            for (int a = 0; a < 2; a++) for (int i = 0; i < (int)SYMS * N; i++)
+                EXPECT(hypot(got[a][i].re / level[a] - sent[i].re, got[a][i].im / level[a] - sent[i].im) < (a ? 2.5 : 0.01));
+            EXPECT(noise[0] < 1e-4f);
+            EXPECT(fabs(noise[1] / (2.0 * 512.0 * sigma * sigma) - 1.0) < 0.15); /* 512 samples' power, 1508 bins averaged */
+            EXPECT_EQ(ar8030_extract_symbols_5m(ant, 2, LEAD + SYMS * AR8030_SYM_5M - 1, LEAD, 0.0f, out, noise), -2);
+        }
+        ar8030_symbol_bins_5m(air[0], LEAD, (int)SYMS, (float)eps, bins);
+        ar8030_tones_from_bins_5m(bins, (int)SYMS, whole, tones);
+        for (int i = 0; i < (int)SYMS * N; i++) EXPECT(hypot(tones[i].re - sent[i].re, tones[i].im - sent[i].im) < 0.01);
+    }
 }
 
 int main(void) {
@@ -122,5 +174,6 @@ int main(void) {
     test_guard_noise_monotone();
     test_cp_sync_synthetic_peak();
     test_extract_noise_floor();
+    test_burst_back_to_tones();
     return ar8030_harness_exit();
 }

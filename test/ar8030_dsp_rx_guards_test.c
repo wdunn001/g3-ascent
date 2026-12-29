@@ -52,6 +52,7 @@ static void test_ddc_guards(void) {
     EXPECT_EQ(ar8030_ddc_init(&d, 0, 96, 16), -1);
     EXPECT_EQ(ar8030_ddc_init(&d, 35, 96, 7), -1);
     EXPECT_EQ(ar8030_ddc_init(&d, 35, 96, 8), 0);
+    ar8030_ddc_free(&d);
     EXPECT_EQ(ar8030_ddc_init(&d, 35, 96, 264), -1);
     EXPECT_EQ(ar8030_ddc_init(&d, 35, 96, 256), 0);
     ar8030_ddc_free(&d);
@@ -109,6 +110,69 @@ static void test_pilot_lock_guards(void) {
     EXPECT_NEAR(ar8030_pilot_score_5m(NULL, 10, pilots, signs, 0, 0), 0.0f, 0.0f);
 }
 
+/* The functions without a result leave what they were to fill alone when they refuse */
+static int untouched(const void *p, size_t n) {
+    const uint8_t *b = p;
+    for (size_t i = 0; i < n; i++) if (b[i] != 0x5au) return 0;
+    return 1;
+}
+
+static void test_equalizers_refuse(void) {
+    static uint16_t pilots[AR8030_DL_DATA_SYMBOLS * AR8030_WIDE_PILOTS];
+    static int8_t signs[AR8030_DL_DATA_SYMBOLS * AR8030_WIDE_PILOTS];
+    static ar8030_cf sym[AR8030_DL_SYMBOLS * AR8030_TONES_5M], y[AR8030_DL_SYMBOLS * AR8030_TONES_5M];
+    const ar8030_cf *ants[AR8030_MAX_ANT] = { sym, sym, sym, sym };
+    const float noise[AR8030_MAX_ANT] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float sure[AR8030_TONES_5M];
+    for (size_t i = 0; i < sizeof sym / sizeof sym[0]; i++) sym[i] = (ar8030_cf){ 1.0f, 1.0f };
+    ar8030_gen_pilots_5m(pilots, signs, NULL);
+    memset(y, 0x5a, sizeof y);
+    memset(sure, 0x5a, sizeof sure);
+    ar8030_pilot_equalize_symbol_5m(NULL, 1, pilots, signs, 0, y);
+    ar8030_pilot_equalize_symbol_5m(ants, 1, NULL, signs, 0, y);
+    ar8030_pilot_equalize_symbol_5m(ants, 1, pilots, NULL, 0, y);
+    ar8030_pilot_equalize_symbol_5m(ants, 1, pilots, signs, 0, NULL);
+    ar8030_pilot_equalize_symbol_5m(ants, 0, pilots, signs, 0, y);
+    ar8030_pilot_equalize_symbol_5m(ants, AR8030_MAX_ANT + 1, pilots, signs, 0, y);
+    ar8030_mrc_equalize_5m(NULL, noise, 1, y, sure);
+    ar8030_mrc_equalize_5m(ants, NULL, 1, y, sure);
+    ar8030_mrc_equalize_5m(ants, noise, 0, y, sure);
+    ar8030_mrc_equalize_5m(ants, noise, AR8030_MAX_ANT + 1, y, sure);
+    EXPECT(untouched(y, sizeof y) && untouched(sure, sizeof sure));
+    ar8030_pilot_equalize_symbol_5m(ants, AR8030_MAX_ANT, pilots, signs, 0, y); /* and with all in order they do fill it */
+    EXPECT(!untouched(y, AR8030_TONES_5M * sizeof *y) && untouched(y + AR8030_TONES_5M, sizeof *y));
+    ar8030_mrc_equalize_5m(ants, noise, AR8030_MAX_ANT, y, sure);
+    EXPECT(!untouched(y + AR8030_TONES_5M, sizeof *y) && !untouched(sure, sizeof sure));
+}
+
+static void test_demod_refuses(void) {
+    enum { BLOCK = 12 * AR8030_WIDE_DATA_TONES * 6 };
+    static uint16_t pilots[AR8030_DL_DATA_SYMBOLS * AR8030_WIDE_PILOTS], data[AR8030_DL_DATA_SYMBOLS * AR8030_WIDE_DATA_TONES];
+    static int8_t signs[AR8030_DL_DATA_SYMBOLS * AR8030_WIDE_PILOTS], soft[2][BLOCK];
+    static ar8030_cf y[AR8030_DL_SYMBOLS * AR8030_TONES_5M];
+    static uint8_t bits[2][BLOCK / 8];
+    uint8_t *b[2] = { bits[0], bits[1] };
+    int8_t *s[2] = { soft[0], soft[1] };
+    int bad[2] = { -7, -7 };
+    for (size_t i = 0; i < sizeof y / sizeof y[0]; i++) y[i] = (ar8030_cf){ 1.0f, 1.0f };
+    ar8030_gen_pilots_5m(pilots, signs, data);
+    memset(bits, 0x5a, sizeof bits);
+    memset(soft, 0x5a, sizeof soft);
+    ar8030_demod_wide_5m(NULL, NULL, data, pilots, signs, 2, b, s, bad);
+    ar8030_demod_wide_5m(y, NULL, NULL, pilots, signs, 2, b, s, bad);
+    ar8030_demod_wide_5m(y, NULL, data, NULL, signs, 2, b, s, bad);
+    ar8030_demod_wide_5m(y, NULL, data, pilots, NULL, 2, b, s, bad);
+    for (int n = -1; n <= 9; n++) if (n != 2 && n != 4 && n != 6) ar8030_demod_wide_5m(y, NULL, data, pilots, signs, n, b, s, bad);
+    EXPECT(untouched(bits, sizeof bits) && untouched(soft, sizeof soft) && bad[0] == -7 && bad[1] == -7);
+    /* any of the results may be left out, and a block takes 384 tones * 12 symbols of bits, no more */
+    ar8030_demod_wide_5m(y, NULL, data, pilots, signs, 6, NULL, NULL, NULL);
+    b[0] = NULL, s[1] = NULL;
+    ar8030_demod_wide_5m(y, NULL, data, pilots, signs, 2, b, s, bad);
+    EXPECT(untouched(bits[0], sizeof bits[0]) && untouched(soft[1], sizeof soft[1]) && bad[0] >= 0 && bad[1] >= 0);
+    EXPECT(!untouched(bits[1], BLOCK / 6 * 2 / 8) && untouched(bits[1] + BLOCK / 6 * 2 / 8, BLOCK / 6 * 4 / 8));
+    EXPECT(!untouched(soft[0], BLOCK / 6 * 2) && untouched(soft[0] + BLOCK / 6 * 2, BLOCK / 6 * 4));
+}
+
 static void test_ldpc_map_guards(void) {
     ar8030_ldpc_map m;
     EXPECT_EQ(ar8030_ldpc_map_make(NULL, 3), -1);
@@ -132,6 +196,8 @@ int main(void) {
     test_cp_sync_guards();
     test_extract_guards();
     test_pilot_lock_guards();
+    test_equalizers_refuse();
+    test_demod_refuses();
     test_ldpc_map_guards();
     test_words_table_guards();
     return ar8030_harness_exit();

@@ -98,7 +98,21 @@ static void test_nco_dc_removal(void) {
     EXPECT_NEAR(mean_q, 0.0, 250.0);
 }
 
+/* A full-scale corner turned by 45 degrees is 46340 long on one axis: held at the ends of 16 bits, not wrapped */
+static void test_nco_saturates(void) {
+    static const int16_t want[8][2] = { { 32767, 32767 }, { 0, 32767 }, { -32767, 32767 }, { -32768, 0 },
+                                        { -32767, -32767 }, { 0, -32768 }, { 32767, -32767 }, { 32767, 0 } };
+    ar8030_ci16 iq[1040];
+    for (int n = 0; n < 1040; n++) iq[n] = (ar8030_ci16){ 32767, 32767 };
+    ar8030_nco_shift_ci16(iq, 1040, 1.0e6, 8.0e6);
+    for (int n = 0; n < 1040; n++) {
+        EXPECT(abs(iq[n].i - want[n % 8][0]) <= 1);
+        EXPECT(abs(iq[n].q - want[n % 8][1]) <= 1);
+    }
+}
+
 int main(void) {
+    test_nco_saturates();
     test_resampler_output_len();
     test_resampler_dc_gain_q15();
     test_resampler_silent();

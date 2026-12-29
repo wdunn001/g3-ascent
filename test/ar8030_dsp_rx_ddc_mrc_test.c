@@ -40,6 +40,23 @@ static void test_ddc_peak_tracking(void) {
     ar8030_ddc_free(&d);
 }
 
+/* The middle half has a peak of its own; the ends' does not reach into it. -32768 counts as 32768. */
+static void test_ddc_peak_mid(void) {
+    ar8030_ddc d;
+    ar8030_ci16 in[256];
+    ar8030_cf out[100];
+    EXPECT_EQ(ar8030_ddc_init(&d, 35, 96, 16), 0);
+    for (int i = 0; i < 256; i++) in[i] = i < 64 || i >= 192 ? (ar8030_ci16){ 100, -32768 } : (ar8030_ci16){ -3000, 50 };
+    (void)ar8030_ddc_run(&d, in, 256, 0.0, 15.36e6, out, 100);
+    EXPECT_EQ(d.peak, 32768);
+    EXPECT_EQ(d.peak_mid, 3000);
+    in[64].q = 3001;
+    in[191].i = 3002;
+    (void)ar8030_ddc_run(&d, in, 256, 0.0, 15.36e6, out, 100);
+    EXPECT_EQ(d.peak_mid, 3002);
+    ar8030_ddc_free(&d);
+}
+
 static void test_mrc_silent(void) {
     ar8030_cf sym[AR8030_DL_SYMBOLS * AR8030_TONES_5M];
     ar8030_cf y[AR8030_DL_SYMBOLS * AR8030_TONES_5M];
@@ -94,6 +111,7 @@ static void test_ldpc_map_roundtrip(void) {
 int main(void) {
     test_ddc_silent_and_length();
     test_ddc_peak_tracking();
+    test_ddc_peak_mid();
     test_mrc_silent();
     test_header_rate_ambiguous();
     test_synth_uplink_silent();

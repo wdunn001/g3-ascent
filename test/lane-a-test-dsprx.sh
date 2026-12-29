@@ -1,28 +1,17 @@
 #!/usr/bin/env bash
-# a-test-dsprx: host tests for service/ar8030_dsp_rx.c (cc only).
+# a-test-dsprx: host tests for service/ar8030_dsp_rx.c (cc only). Each is run as compiled for use and under ASan and UBSan, with a time limit.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-RX="service/ar8030_dsp_rx.c"
-LDPC="service/ar8030_ldpc.c"
-SRC=("$RX" "$LDPC")
+SRC=(service/ar8030_dsp_rx.c service/ar8030_ldpc.c)
 CFLAGS=(-std=c11 -Wall -Wextra -Werror -Iinclude)
+CHECKED=(-g -O1 -no-pie -fsanitize=address,undefined -fno-sanitize-recover=undefined)
 
-cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_guards_test.c -lm -o /tmp/ar8030_dsp_rx_guards_test
-/tmp/ar8030_dsp_rx_guards_test
-
-cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_resampler_nco_test.c -lm -o /tmp/ar8030_dsp_rx_resampler_nco_test
-/tmp/ar8030_dsp_rx_resampler_nco_test
-
-cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_fft_sync_test.c -lm -o /tmp/ar8030_dsp_rx_fft_sync_test
-/tmp/ar8030_dsp_rx_fft_sync_test
-
-cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_slot_chain_test.c -lm -o /tmp/ar8030_dsp_rx_slot_chain_test
-/tmp/ar8030_dsp_rx_slot_chain_test
-
-cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_words_test.c -lm -o /tmp/ar8030_dsp_rx_words_test
-/tmp/ar8030_dsp_rx_words_test
-
-cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_ddc_mrc_test.c -lm -o /tmp/ar8030_dsp_rx_ddc_mrc_test
-/tmp/ar8030_dsp_rx_ddc_mrc_test
+for name in guards resampler_nco fft_sync slot_chain words ddc_mrc pilots soft; do
+  test="ar8030_dsp_rx_${name}_test"
+  cc "${CFLAGS[@]}" -O2 "${SRC[@]}" "test/$test.c" -lm -o "/tmp/$test"
+  timeout -k 5 120 "/tmp/$test"
+  cc "${CFLAGS[@]}" "${CHECKED[@]}" "${SRC[@]}" "test/$test.c" -lm -o "/tmp/${test}_checked"
+  timeout -k 5 120 "/tmp/${test}_checked"
+done
