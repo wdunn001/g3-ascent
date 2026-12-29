@@ -146,12 +146,15 @@ static void test_msp_split_and_resume(void) {
     dpn = dp_segment(dp, dpn, 4u, 4u, 0u, "HI", 2u);
     uint8_t msp[64], tel[80];
     const size_t ml = test_msp_osd_pack(msp, dp, dpn);
+    const size_t plen = ml + 1u; /* type byte included in FE A5 length field */
+    const size_t frame = 6u + plen; /* bytes 6..6+plen-1 are type + MSP; not the +1 past test_tel_type2() */
     const size_t tl = test_tel_type2(tel, msp, ml);
+    assert(tl == 7u + plen);
     const size_t cut = 7u + 5u;
-    assert(cut < tl);
+    assert(cut < frame);
     assert(ar8030_osd_push(&p, tel, cut) == 0);
     assert(p.msp_len > 0u);
-    assert(ar8030_osd_push(&p, tel + cut, tl - cut) == 1);
+    assert(ar8030_osd_push(&p, tel + cut, frame - cut) == 1);
     assert(p.screen.cell[4][4] == 'H');
     assert(p.msp_len == 0u);
 }

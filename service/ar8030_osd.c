@@ -174,8 +174,12 @@ static void info_read(ar8030_osd_parser *p, size_t body) {
     a->infos++;
 }
 
+static int fe_a5_chk_valid(const uint8_t *d) {
+    return d[0] == 0xfeu && d[1] == 0xa5u && d[2] == (uint8_t)(d[3] + d[4] + d[5]);
+}
+
 static int info_hdr_valid(const uint8_t *h) {
-    return h[0] == 0xfeu && h[1] == 0xa5u && h[6] == 0x50u && h[2] == (uint8_t)(h[3] + h[4] + h[5]);
+    return fe_a5_chk_valid(h) && h[6] == 0x50u;
 }
 
 /* A trailing run that might be the start of a type-0x50 header (not arbitrary junk). */
@@ -243,6 +247,10 @@ int ar8030_osd_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
     if (!p || !d) return 0;
     int fresh = 0;
     info_push(p, d, n);
+    if (p->msp_len > 0u && !(n >= 2u && d[0] == 0xfeu && d[1] == 0xa5u)) {
+        for (size_t j = 0u; j < n; j++) fresh |= msp_feed_byte(p, d[j]);
+        return fresh;
+    }
     for (size_t i = 0u; i + 11u <= n;) {
         if (d[i] != 0xfeu || d[i + 1u] != 0xa5u) {
             i++;
@@ -276,10 +284,20 @@ int ar8030_osd_push(ar8030_osd_parser *p, const uint8_t *d, size_t n) {
             p->air.p864 = d[i + 7u] == 'K' && d[i + 8u] == 'A' && (d[i + 10u] & 0x40u);
             p->air.versions++;
             i += 7u + len;
-        } else if (type == 2u && len && i + 7u + len <= n) {
+        } else if (type == 2u && len) {
             /* the length counts the type byte: one byte more would put a 0 into every screen longer than one message */
-            for (size_t k = 0u; k + 1u < len; k++) fresh |= msp_feed_byte(p, d[i + 7u + k]);
-            i += 7u + len;
+            const size_t msp_bytes = len - 1u;
+            if (i + 7u + len <= n) {
+                for (size_t k = 0u; k < msp_bytes; k++) fresh |= msp_feed_byte(p, d[i + 7u + k]);
+                i += 7u + len;
+            } else if (msp_bytes && i + 7u < n) {
+                const size_t avail = n - (i + 7u);
+                const size_t feed = avail < msp_bytes ? avail : msp_bytes;
+                for (size_t k = 0u; k < feed; k++) fresh |= msp_feed_byte(p, d[i + 7u + k]);
+                return fresh;
+            } else {
+                i += 2u;
+            }
         } else {
             i += 2u;
         }
