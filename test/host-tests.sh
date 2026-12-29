@@ -138,3 +138,14 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude test/fpvos_bridge_cmd_test.c -o /tmp
 /tmp/fpvos_bridge_cmd_test
 # The bench kit's scripts, with stand-ins for adb, tg, ssh and docker
 bash test/bench_scripts_test.sh
+# Host tests of single modules
+bash test/lane-a-test-mac.sh
+bash test/lane-a-test-dev.sh
+bash test/lane-a-test-ldpc.sh
+bash test/lane-a-test-stream.sh
+bash test/lane-a-test-osd.sh
+bash test/lane-a-test-dsprx.sh
+bash test/lane-a-test-wide.sh
+bash test/lane-a-test-burst.sh
+bash test/lane-a-test-reply.sh
+bash test/lane-a-test-air.sh
