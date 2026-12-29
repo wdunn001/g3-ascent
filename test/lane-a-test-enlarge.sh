@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lane a-test-enlarge: host tests for service/fpvos_enlarge.c (repo root; cc and python3 only).
+# Lane a-test-enlarge: host tests for service/fpvos_enlarge.c (run from the repo root; needs bash, cc and timeout).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"

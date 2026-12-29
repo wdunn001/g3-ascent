@@ -92,6 +92,12 @@ static void overflow_regression_vectors(void) {
     one(INT_MAX, 720);
     one(INT_MIN, 720);
     one(INT_MAX, 864);
+    one(INT_MIN, 864);
+    one(1280, INT_MAX);
+    one(1280, INT_MIN);
+    one(-1280, 720);
+    one(-960, 720);
+    one(-1280, -720);
     assert(fpvos_enlarge_width(720, 720) == 0);
     assert(fpvos_enlarge_width(864, 864) == 0);
 }

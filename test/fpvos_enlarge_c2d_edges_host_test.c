@@ -1,8 +1,10 @@
 /*
- * fpvos_enlarge_c2d_edges_host_test.c — draw return vs result slot; header-sized jobs.
+ * fpvos_enlarge_c2d_edges_host_test.c — errors in the draw return and the result slot; header-sized
+ * jobs; a library without duss_hal_2d_device_close.
  *
- * Expectations from include/fpvos_enlarge.h (1080-row output, even widths/rows for row copies).
- * Byte offsets and c2d caps are characterization pins from service/fpvos_enlarge.c (LP64).
+ * Expectations from include/fpvos_enlarge.h (1080-row output, even widths/rows for row copies, not 0
+ * for any error of the engine). Byte offsets and c2d caps are characterization pins (LP64), the same
+ * as in test/fpvos_enlarge_test.c: no header or document here describes them.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -12,6 +14,8 @@
 
 #include <assert.h>
 #include <dlfcn.h>
+#include <limits.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -96,31 +100,41 @@ static void set_crop(uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
     g_crop[3] = h;
 }
 
-static void test_draw_return_beats_result_picture(void) {
+/* Either or both report an error, up to the ends of their ranges; the header promises only "not 0" */
+static const struct { int rc; uint32_t result; } g_errors[] = {
+    { -2, 99u }, { 4, 99u }, { 1, UINT32_MAX }, { -1, 1u }, /* must not cancel out */
+    { INT_MIN, 0u }, { INT_MAX, 0u }, { -1, 0u },
+    { 0, 1u }, { 0, 0x7fffffffu }, { 0, 0x80000000u }, { 0, UINT32_MAX },
+};
+
+static void test_errors_picture(void) {
     void *hal = dlopen(NULL, RTLD_NOW);
     fpvos_enlarge e;
     assert(fpvos_enlarge_open(&e, hal, 1920) == 0);
     set_window(0u, 0u, 1920u, (uint32_t)FPVOS_ENLARGE_TO_H);
     g_crop_mode = 0;
-    g_draw_rc = -2;
-    g_result = 99u;
-    assert(fpvos_enlarge_picture(&e, g_to, g_from) == -2 && e.n == 0u);
-    g_draw_rc = 4;
-    assert(fpvos_enlarge_picture(&e, g_to, g_from) == 4 && e.n == 0u);
+    for (size_t i = 0; i < sizeof g_errors / sizeof g_errors[0]; i++) {
+        g_draw_rc = g_errors[i].rc;
+        g_result = g_errors[i].result;
+        assert(fpvos_enlarge_picture(&e, g_to, g_from) != 0 && e.n == 0u);
+    }
+    /* This library has no duss_hal_2d_device_close: closing is still safe */
+    fpvos_enlarge_close(&e);
+    fpvos_enlarge_close(&e);
 }
 
-static void test_draw_return_beats_result_rows(void) {
+static void test_errors_rows(void) {
     void *hal = dlopen(NULL, RTLD_NOW);
     fpvos_enlarge e;
     assert(fpvos_enlarge_open(&e, hal, 0) == 0);
     g_crop_mode = 1;
     set_crop(0u, 0u, 8u, 4u);
     set_window(0u, 0u, 8u, 4u);
-    g_draw_rc = -7;
-    g_result = 11u;
-    assert(fpvos_enlarge_rows(&e, g_to, g_from, 8, 0, 4, 0) == -7);
-    g_draw_rc = 3;
-    assert(fpvos_enlarge_rows(&e, g_to, g_from, 8, 0, 4, 0) == 3);
+    for (size_t i = 0; i < sizeof g_errors / sizeof g_errors[0]; i++) {
+        g_draw_rc = g_errors[i].rc;
+        g_result = g_errors[i].result;
+        assert(fpvos_enlarge_rows(&e, g_to, g_from, 8, 0, 4, 0) != 0);
+    }
 }
 
 static void test_rows_even_width_from_header(void) {
@@ -160,8 +174,8 @@ static void test_rows_smallest_even_job(void) {
 
 int main(void) {
     arm_time_limit();
-    test_draw_return_beats_result_picture();
-    test_draw_return_beats_result_rows();
+    test_errors_picture();
+    test_errors_rows();
     test_rows_even_width_from_header();
     test_picture_1440_width();
     test_rows_smallest_even_job();

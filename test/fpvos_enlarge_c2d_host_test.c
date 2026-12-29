@@ -1,9 +1,10 @@
 /*
  * fpvos_enlarge_c2d_host_test.c — service/fpvos_enlarge.c HAL wiring and c2d_param fields.
  *
- * Window/crop geometry expectations are taken from include/fpvos_enlarge.h.
- * c2d_param offsets/caps/format and the open config bytes are characterization checks pinned
- * to the current implementation layout in service/fpvos_enlarge.c.
+ * Window/crop geometry, statistics, and closing are expected as include/fpvos_enlarge.h says.
+ * Characterization only, as no header or document here describes them: the c2d_param offsets,
+ * caps and format and the open config bytes (test/fpvos_enlarge_test.c pins the same), which
+ * error value is passed on, and that odd and zero sizes of rows reach the engine unchanged.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -62,22 +63,15 @@ static int g_calls;
 static uint32_t g_draw_elapsed_us;
 
 /*
- * Deterministic monotonic clock for fpvos_enlarge_picture stats:
- * first mono_us() call in a picture returns "start", second advances by
- * g_draw_elapsed_us and returns "end".
+ * Deterministic monotonic clock for fpvos_enlarge_picture stats: only the stand-in draw
+ * advances it, by g_draw_elapsed_us. It starts just before a full second, so that the
+ * first picture crosses it.
  */
-static uint64_t g_fake_now_us = 1000000u;
-static int g_clock_phase;
+static uint64_t g_fake_now_us = 1999999u;
+static int g_closes;
 
 int clock_gettime(clockid_t clk_id, struct timespec *tp) {
     assert(clk_id == CLOCK_MONOTONIC);
-    assert(tp);
-    if (g_clock_phase == 0) {
-        g_clock_phase = 1;
-    } else {
-        g_fake_now_us += g_draw_elapsed_us;
-        g_clock_phase = 0;
-    }
     tp->tv_sec = (time_t)(g_fake_now_us / 1000000u);
     tp->tv_nsec = (long)((g_fake_now_us % 1000000u) * 1000u);
     return 0;
@@ -111,11 +105,17 @@ static int expect_common(const void *param, void *from, void *to) {
 int duss_hal_2d_device_open(void *cfg, void **dev);
 int duss_hal_2d_create_instance(void *dev, const uint8_t *cfg, void **inst);
 int duss_hal_2d_draw(void *inst, void *param);
+int duss_hal_2d_device_close(void *dev);
 
 int duss_hal_2d_device_open(void *cfg, void **dev) {
     assert(cfg);
     *dev = (void *)1;
     return g_device_open_rc;
+}
+int duss_hal_2d_device_close(void *dev) {
+    assert(dev == (void *)1);
+    g_closes++;
+    return 0;
 }
 int duss_hal_2d_create_instance(void *dev, const uint8_t *cfg, void **inst) {
     /* Characterization of the current open config in service/fpvos_enlarge.c. */
@@ -141,6 +141,7 @@ int duss_hal_2d_draw(void *inst, void *param) {
     memcpy(window, (const uint8_t *)param + OFF_WINDOW, sizeof window);
     assert(!memcmp(window, g_recorded, sizeof g_recorded));
     g_calls++;
+    g_fake_now_us += g_draw_elapsed_us;
     if (g_draw_rc == 0) {
         uint32_t *rslot = (uint32_t *)((uint8_t *)param + OFF_RESULT);
         *rslot = g_draw_result;
@@ -156,7 +157,7 @@ static void reset_hal(void) {
     g_calls = 0;
     g_mode_crop = 0;
     g_draw_elapsed_us = 0u;
-    g_clock_phase = 0;
+    g_closes = 0;
 }
 
 static void expect_picture_window(uint32_t w, uint32_t h) {
@@ -196,12 +197,33 @@ static void test_open_fail(void) {
     reset_hal();
     g_device_open_rc = -1;
     assert(fpvos_enlarge_open(&e, hal, 1440) == -1);
-    assert(e.width == 1440u && e.n == 0u && e.inst == NULL);
+    fpvos_enlarge_close(&e);
+    assert(g_closes == 0); /* it was never open */
 
     reset_hal();
     g_create_rc = -1;
+    memset(&e, 0xff, sizeof e);
     assert(fpvos_enlarge_open(&e, hal, 1920) == -1);
-    assert(e.inst == NULL);
+    fpvos_enlarge_close(&e);
+    assert(g_closes == 1); /* it was: closed, and only once */
+}
+
+static void test_close(void) {
+    void *hal = dlopen(NULL, RTLD_NOW);
+    fpvos_enlarge e;
+    reset_hal();
+    fpvos_enlarge_close(NULL);
+    assert(g_closes == 0);
+    assert(fpvos_enlarge_open(&e, hal, 1920) == 0 && g_closes == 0);
+    fpvos_enlarge_close(&e);
+    fpvos_enlarge_close(&e);
+    assert(g_closes == 1);
+    /* and it can be opened again */
+    assert(fpvos_enlarge_open(&e, hal, 1440) == 0);
+    expect_picture_window(1440u, (uint32_t)FPVOS_ENLARGE_TO_H);
+    assert(fpvos_enlarge_picture(&e, g_frame_to, g_frame_from) == 0 && e.n == 1u);
+    fpvos_enlarge_close(&e);
+    assert(g_closes == 2);
 }
 
 static void test_picture_stats_and_errors(void) {
@@ -214,15 +236,14 @@ static void test_picture_stats_and_errors(void) {
     expect_picture_window(1920u, (uint32_t)FPVOS_ENLARGE_TO_H);
     assert(fpvos_enlarge_picture(&e, g_frame_to, g_frame_from) == 0);
     assert(e.n == 1u && g_calls == 1);
-    assert(e.us_worst >= 40000u);
-    assert(e.us_sum >= 40000u);
-    const uint64_t sum0 = e.us_sum;
-    const uint32_t worst0 = e.us_worst;
+    assert(e.us_worst == 40000u && e.us_sum == 40000u);
 
     g_draw_elapsed_us = 2000u;
     assert(fpvos_enlarge_picture(&e, g_frame_to, g_frame_from) == 0);
-    assert(e.n == 2u && e.us_sum >= sum0 + 2000u && e.us_worst == worst0);
+    assert(e.n == 2u && e.us_sum == 42000u && e.us_worst == 40000u);
 
+    /* Failed pictures are not counted, however long they took */
+    g_draw_elapsed_us = 90000u;
     g_draw_rc = -5;
     expect_picture_window(1920u, (uint32_t)FPVOS_ENLARGE_TO_H);
     assert(fpvos_enlarge_picture(&e, g_frame_to, g_frame_from) == -5 && e.n == 2u);
@@ -235,6 +256,24 @@ static void test_picture_stats_and_errors(void) {
     g_draw_result = 0u;
     g_draw_rc = 1;
     assert(fpvos_enlarge_picture(&e, g_frame_to, g_frame_from) == 1);
+    assert(e.n == 2u && e.us_sum == 42000u && e.us_worst == 40000u);
+
+    /* A good one after them counts only its own time */
+    g_draw_rc = 0;
+    g_draw_elapsed_us = 50000u;
+    assert(fpvos_enlarge_picture(&e, g_frame_to, g_frame_from) == 0);
+    assert(e.n == 3u && e.us_sum == 92000u && e.us_worst == 50000u);
+}
+
+static void test_picture_sum_past_32_bits(void) {
+    void *hal = dlopen(NULL, RTLD_NOW);
+    fpvos_enlarge e;
+    reset_hal();
+    assert(fpvos_enlarge_open(&e, hal, 1920) == 0);
+    expect_picture_window(1920u, (uint32_t)FPVOS_ENLARGE_TO_H);
+    g_draw_elapsed_us = 3000000000u;
+    for (int i = 0; i < 3; i++) assert(fpvos_enlarge_picture(&e, g_frame_to, g_frame_from) == 0);
+    assert(e.n == 3u && e.us_sum == UINT64_C(9000000000) && e.us_worst == 3000000000u);
 }
 
 static void test_picture_supported_widths(void) {
@@ -269,6 +308,30 @@ static void test_rows_matrix(void) {
         g_draw_result = 0u;
         assert(fpvos_enlarge_rows(&e, g_frame_to, g_frame_from, w, fy, rows, ty) == 0);
     }
+}
+
+/*
+ * Every width up to the panel's, with odd and zero values too. The header asks callers for even
+ * ones; for the others this only records that they are passed on unchanged, not that the real
+ * engine takes them.
+ */
+static void test_rows_all_widths(void) {
+    void *hal = dlopen(NULL, RTLD_NOW);
+    fpvos_enlarge e;
+    static const int ns[] = { 0, 1, 2, 3, 16, 539, 540, 719, 720, 1079, 1080 };
+    const size_t n = sizeof ns / sizeof ns[0];
+    reset_hal();
+    assert(fpvos_enlarge_open(&e, hal, 0) == 0);
+    for (int w = 0; w <= FPVOS_ENLARGE_TO_W; w++) {
+        for (size_t i = 0; i < n; i++) {
+            const int rows = ns[i], from_y = ns[(i + 1u) % n], to_y = ns[(i + 2u) % n];
+            expect_rows((uint32_t)w, (uint32_t)from_y, (uint32_t)rows, (uint32_t)to_y);
+            g_calls = 0;
+            assert(fpvos_enlarge_rows(&e, g_frame_to, g_frame_from, w, from_y, rows, to_y) == 0);
+            if (w && rows) assert(g_calls == 1);
+        }
+    }
+    assert(e.n == 0u);
 }
 
 static void test_rows_skip_stats(void) {
@@ -314,9 +377,12 @@ int main(void) {
     arm_time_limit();
     test_open_ok();
     test_open_fail();
+    test_close();
     test_picture_stats_and_errors();
+    test_picture_sum_past_32_bits();
     test_picture_supported_widths();
     test_rows_matrix();
+    test_rows_all_widths();
     test_rows_skip_stats();
     test_rows_errors();
     test_picture_distinct_buffers();
