@@ -137,8 +137,10 @@ static void info_read(ar8030_osd_parser *p, size_t body) {
             for (; v < e; v++) a->run = a->run << 4 | (uint32_t)(*v >= '0' && *v <= '9' ? *v - '0' : *v >= 'a' && *v <= 'f' ? *v - 'a' + 10 : 0);
         } else if ((v = value_of(l, e, "strips"))) { /* "now/most" */
             if (e - v == 3 && v[0] >= '1' && v[0] <= '9' && v[1] == '/' && v[2] >= '1' && v[2] <= '9') {
-                a->strips_now = (uint8_t)(v[0] - '0');
-                a->strips = (uint8_t)(v[2] - '0');
+                if (v[0] <= v[2]) { /* it cannot send more than the most it can */
+                    a->strips_now = (uint8_t)(v[0] - '0');
+                    a->strips = (uint8_t)(v[2] - '0');
+                }
             }
         } else if ((v = value_of(l, e, "camlock"))) {
             float part = 1.0f;
