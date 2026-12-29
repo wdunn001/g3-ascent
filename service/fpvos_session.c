@@ -173,7 +173,11 @@ int fpvos_session_thread_test(unsigned ms) {
 }
 #endif
 
-void fpvos_session_status_on(void) { g_status_on = 1; }
+void fpvos_session_status_on(void) {
+    pthread_mutex_lock(&g_status_mu);
+    g_status_on = 1;
+    pthread_mutex_unlock(&g_status_mu);
+}
 
 void fpvos_session_status(const char *tone, const char *value, const char *detail, const char *shortv, int level) {
     status_write(1, tone, value, detail, shortv, level);
@@ -181,7 +185,10 @@ void fpvos_session_status(const char *tone, const char *value, const char *detai
 
 void fpvos_session_log_cap(void) {
     struct stat st;
-    if (g_status_on && fstat(STDOUT_FILENO, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > TG_FPVOS_LOG_MAX_BYTES)
+    pthread_mutex_lock(&g_status_mu);
+    const int on = g_status_on;
+    pthread_mutex_unlock(&g_status_mu);
+    if (on && fstat(STDOUT_FILENO, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > TG_FPVOS_LOG_MAX_BYTES)
         (void)ftruncate(STDOUT_FILENO, 0);
 }
 

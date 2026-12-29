@@ -19,11 +19,12 @@ SRC=(
   -lm -lpthread
 )
 
-try_tsan() {
-  if ! cc "${SRC[@]}" -fsanitize=thread -g -O1 -o /tmp/fpvos_thread_tsan_test 2>/dev/null; then
-    return 1
-  fi
-  /tmp/fpvos_thread_tsan_test
+tsan_usable() {
+  cat >/tmp/fpvos_tsan_probe.c <<'EOF'
+int main(void) { return 0; }
+EOF
+  cc -fsanitize=thread -g -O1 /tmp/fpvos_tsan_probe.c -o /tmp/fpvos_tsan_probe >/dev/null 2>&1 || return 1
+  /tmp/fpvos_tsan_probe >/dev/null 2>&1
 }
 
 JOIN_SYNTAX=(
@@ -33,7 +34,9 @@ JOIN_SYNTAX=(
 )
 cc "${JOIN_SYNTAX[@]}"
 
-if try_tsan; then
+if tsan_usable; then
+  cc "${SRC[@]}" -fsanitize=thread -g -O1 -o /tmp/fpvos_thread_tsan_test
+  /tmp/fpvos_thread_tsan_test
   echo "lane-a-tsan: thread sanitizer run OK"
 else
   echo "lane-a-tsan: TSan unavailable, stress loop"
@@ -42,5 +45,3 @@ else
   export FPVOS_TSAN_STRESS=12
   /tmp/fpvos_thread_tsan_test
 fi
-
-python3 -c 'import numpy as np; assert np.zeros(1).shape == (1,)'
