@@ -31,3 +31,10 @@ cc "${CFLAGS[@]}" "${SRC[@]}" test/ar8030_dsp_rx_ddc_mrc_test.c -lm -o /tmp/ar80
 /tmp/ar8030_dsp_rx_ddc_mrc_test
 
 python3 test/ar8030_dsp_rx_pilot_ref.py
+
+cc -std=c11 -Wall -Wextra -Werror -Iinclude -Igen \
+  service/ar8030_dsp_rx.c service/s2_loader.c service/ar8030_tx.c service/fpvos_rx.c \
+  service/ar8030_ldpc.c service/ar8030_stream.c service/ar8030_osd.c \
+  service/open8030_mac.c service/open8030_dev.c test/ar8030_dsp_rx_test.c \
+  -lm -lpthread -o /tmp/ar8030_dsp_rx_test
+/tmp/ar8030_dsp_rx_test

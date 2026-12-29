@@ -6,6 +6,7 @@
 #include "ar8030_dsp_rx_harness.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define PI_D 3.14159265358979323846
@@ -84,30 +85,64 @@ static void test_guard_noise_monotone(void) {
 
 static void test_cp_sync_synthetic_peak(void) {
     const int lead = 200;
-    const size_t total = (size_t)lead + AR8030_DL_SYMBOLS * AR8030_SYM_5M + 200;
-    ar8030_cf *buf = calloc(total, sizeof(ar8030_cf));
-    EXPECT(buf != NULL);
-    memset(buf, 0, total * sizeof(ar8030_cf));
+    const size_t tail = 100;
+    const size_t burst_5m = (size_t)lead + AR8030_DL_SYMBOLS * AR8030_SYM_5M + tail;
     const double eps_true = 0.05;
-    const double dphi = 2.0 * PI_D * eps_true;
-    const ar8030_cf cp_val = { 1.0f, 0.0f };
-    const ar8030_cf tail_val = { (float)cos(dphi), (float)sin(dphi) };
-    /* Symbols 1..26: constant CP; FFT-body prefix rotated by 2*pi*eps (cycles per sample) * FFT span. */
-    for (int s = 1; s < (int)AR8030_DL_SYMBOLS; s++) {
-        ar8030_cf *head = buf + lead + (size_t)s * AR8030_SYM_5M;
-        for (int i = 0; i < (int)AR8030_CP_5M; i++) {
-            head[i] = cp_val;
-            head[(int)AR8030_FFT_5M + i] = tail_val;
+
+    ar8030_cf tx_syms[AR8030_DL_SYMBOLS * AR8030_TONES_5M];
+    for (int s = 0; s < (int)AR8030_DL_SYMBOLS; s++) {
+        for (int i = 0; i < (int)AR8030_TONES_5M; i++) {
+            const float b = ((s + i) & 1) ? 1.0f : -1.0f;
+            tx_syms[s * (int)AR8030_TONES_5M + i] = (ar8030_cf){ b, 0.0f };
         }
     }
-    const ar8030_cf *ant[AR8030_MAX_ANT] = { buf };
+
+    ar8030_cf *base = calloc(burst_5m, sizeof(ar8030_cf));
+    EXPECT(base != NULL);
+    for (int s = 0; s < (int)AR8030_DL_SYMBOLS; s++) {
+        ar8030_cf freq[AR8030_FFT_5M];
+        memset(freq, 0, sizeof freq);
+        for (int i = 0; i < (int)AR8030_TONES_5M; i++) {
+            const int bin = (ar8030_tone_5m(i) + (int)AR8030_FFT_5M) & (int)(AR8030_FFT_5M - 1u);
+            freq[bin] = tx_syms[s * (int)AR8030_TONES_5M + i];
+        }
+        ar8030_ifft(freq, (int)AR8030_FFT_5M);
+        ar8030_cf *dst = base + (size_t)lead + (size_t)s * AR8030_SYM_5M;
+        memcpy(dst, freq + (AR8030_FFT_5M - AR8030_CP_5M), AR8030_CP_5M * sizeof(ar8030_cf));
+        memcpy(dst + AR8030_CP_5M, freq, AR8030_FFT_5M * sizeof(ar8030_cf));
+    }
+
+    ar8030_cf *cfo = malloc(burst_5m * sizeof(ar8030_cf));
+    EXPECT(cfo != NULL);
+    for (size_t n = 0; n < burst_5m; n++) {
+        const double phi = 2.0 * PI_D * eps_true * (double)n / (double)AR8030_FFT_5M;
+        const float cr = (float)cos(phi), ci = (float)sin(phi);
+        cfo[n].re = base[n].re * cr - base[n].im * ci;
+        cfo[n].im = base[n].re * ci + base[n].im * cr;
+    }
+    free(base);
+
+    const size_t len_15m = (burst_5m * 96u) / 35u + 64u;
+    ar8030_ci16 *iq = malloc(len_15m * sizeof(ar8030_ci16));
+    ar8030_cf *rx = calloc(burst_5m + 64u, sizeof(ar8030_cf));
+    EXPECT(iq && rx);
+    ar8030_resampler up, down;
+    EXPECT_EQ(ar8030_resampler_init(&up, 96, 35, 16), 0);
+    EXPECT_EQ(ar8030_resampler_init(&down, 35, 96, 16), 0);
+    const size_t got15 = ar8030_resample_cf_to_ci16(&up, cfo, burst_5m, iq, len_15m, 90000.0f);
+    const size_t rx_len = ar8030_resample_ci16_to_cf(&down, iq, got15, rx, burst_5m + 64u);
+    ar8030_resampler_free(&up);
+    ar8030_resampler_free(&down);
+    free(cfo);
+    free(iq);
+
+    const ar8030_cf *ant[AR8030_MAX_ANT] = { rx };
     int off = -1;
     float eps = 0.0f;
-    EXPECT_EQ(ar8030_cp_sync_5m(ant, 1, total, lead - 8, 32, &off, &eps), 0);
+    EXPECT_EQ(ar8030_cp_sync_5m(ant, 1, rx_len, lead - 8, 32, &off, &eps), 0);
     EXPECT(off >= lead - 2 && off <= lead + 2);
-    /* Fractional CFO in cycles/sample; matches phi = 2*pi*eps*n/AR8030_FFT_5M and extract's -eps derotation. */
     EXPECT_NEAR(eps, (float)eps_true, 0.02f);
-    free(buf);
+    free(rx);
 }
 
 static void test_extract_noise_floor(void) {
