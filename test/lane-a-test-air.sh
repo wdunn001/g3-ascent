@@ -15,3 +15,7 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude \
 cc -std=c11 -Wall -Wextra -Werror -Iinclude \
   test/fpvos_air_host_clamp_test.c -o /tmp/fpvos_air_host_clamp_test
 /tmp/fpvos_air_host_clamp_test
+
+cc -std=c11 -Wall -Wextra -Werror -Iinclude \
+  test/fpvos_air_host_power_test.c -o /tmp/fpvos_air_host_power_test
+/tmp/fpvos_air_host_power_test

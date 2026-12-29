@@ -102,7 +102,8 @@ static void test_most_all_models(void) {
             ar8030_air_report r = { .low_power = 0, .power = (uint16_t)setting, .models = 5u };
             snprintf(r.model, sizeof r.model, "%s", models[m].model);
             a.models = 5u;
-            const int stale = ref_most_dbm(0, models[m].gt, setting);
+            /* Model withheld until r->models changes; fpvos_air_can("", &gt) never sets gt. */
+            const int stale = ref_most_dbm(0, 0, setting);
             assert(fpvos_air_most(&a, &want, &r) == stale);
             r.models = 6u;
             const int expect = ref_most_dbm(models[m].cap, models[m].gt, setting);

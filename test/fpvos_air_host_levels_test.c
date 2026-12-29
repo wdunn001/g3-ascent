@@ -160,9 +160,10 @@ static void test_due_timing(void) {
     unsigned tries = 0;
     uint64_t last = 0;
     const uint64_t every = FPVOS_AIR_EVERY_US;
-    assert(!fpvos_air_due(&tries, &last, 1000u));
+    /* tries==0: no prior attempt, interval not applied (header: only *tries && now-last). */
     assert(fpvos_air_due(&tries, &last, 1000u));
     assert(tries == 1u && last == 1000u);
+    assert(!fpvos_air_due(&tries, &last, 1000u));
     assert(!fpvos_air_due(&tries, &last, 1000u + every - 1u));
     assert(fpvos_air_due(&tries, &last, 1000u + every));
     assert(tries == 2u);
