@@ -39,7 +39,8 @@ int main(void) {
     fpvos_enlarge e;
     memset(&e, 0xbb, sizeof e);
     assert(fpvos_enlarge_open(&e, hal, 1920) == -1);
-    assert(e.inst == NULL);
+    fpvos_enlarge_close(&e); /* safe, and more than once */
+    fpvos_enlarge_close(&e);
     printf("fpvos_enlarge_open_missing_device_open_test: ok\n");
     return 0;
 }
