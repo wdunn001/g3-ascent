@@ -63,6 +63,8 @@ static ar8030_ldpc_rate rate_for_mcs(int mcs) {
     return AR8030_LDPC_R12;
 }
 
+static int8_t g_sym0[AR8030_PLACES_MOST]; /* symbol 0 as last sent, by place */
+
 static void synthesize(int mhz, int mcs, double snr_db, double carrier, ar8030_cf *x, int len, int lead, uint8_t sent[2][AR8030_BYTES_WIDE]) {
     static uint16_t pilots[24 * P], data[24 * D];
     static uint32_t map[AR8030_WORDS_WIDE * L];
@@ -88,6 +90,7 @@ static void synthesize(int mhz, int mcs, double snr_db, double carrier, ar8030_c
         memset(bins, 0, sizeof bins);
         for (int t = 1; t < places && s < 3; t++)
             if (t != mid && (s || t % 2)) bins[(t - mid + fft) % fft].re = rnd() >> 31 ? 1.0f : -1.0f;
+        for (int t = 0; t < places && s == 0; t++) g_sym0[t] = (int8_t)bins[(t - mid + fft) % fft].re;
         const ar8030_mark_wide *mark = mhz >= 20 ? ar8030_marks_20m : ar8030_marks_10m;
         const int nmark = mhz >= 20 ? AR8030_MARKS_20M : AR8030_MARKS_10M;
         for (int m = 0; m < nmark && s == 1; m++)
@@ -184,6 +187,78 @@ static void test_receive_no_sync(void) {
     }
 }
 
+/* No burst: the same value throughout, values out of range, and up to three tones with nothing on them, at whole tones and between, with and
+ * without noise. A tone lies on a pilot place of some symbols. */
+static void test_receive_tones(void) {
+    enum { LEN = 27 * 2176 + 400 };
+    static ar8030_cf x[LEN];
+    static ar8030_burst_wide b;
+    static const float values[] = { 0.0f, 1.0f, 1e-6f, NAN, INFINITY, 3e38f };
+    for (size_t v = 0; v < sizeof values / sizeof values[0]; v++) {
+        for (int i = 0; i < LEN; i++) x[i] = (ar8030_cf){ values[v], values[v] };
+        for (int mhz = 10; mhz <= 40; mhz *= 2) assert(ar8030_receive_wide(mhz, x, LEN, 100, 100, 0, &b) == -1);
+    }
+    const uint32_t seed = g_seed; /* the later tests keep their inputs */
+    g_seed = 0x7f4a7c15u;
+    for (int mhz = 10; mhz <= 40; mhz *= 2) {
+        for (int many = 1; many <= 3; many++) {
+            for (int c = 0; c < 24; c++) {
+                const float size = c % 3 == 0 ? 0.0f : c % 3 == 1 ? 0.01f : 0.3f;
+                double tone[3];
+                for (int m = 0; m < many; m++) tone[m] = (int)(rnd() % 800u) - 400 + (c % 4 == 3 ? 0.25 : 0.0);
+                for (int i = 0; i < LEN; i++) {
+                    x[i] = (ar8030_cf){ size * noise(), size * noise() };
+                    for (int m = 0; m < many; m++) {
+                        const double a = 2.0 * PI_D * tone[m] * i / ar8030_width_of(mhz)->fft;
+                        x[i].re += (float)cos(a), x[i].im += (float)sin(a);
+                    }
+                }
+                assert(ar8030_receive_wide(mhz, x, LEN, 100, 100, 0, &b) == -1);
+            }
+        }
+    }
+    g_seed = seed;
+}
+
+/* A burst with one sample that is no number, or endless, in any of its symbols, and one with such a sample just outside it */
+static void test_receive_not_finite(void) {
+    enum { LEN = LEAD + 27 * 2176 + 400 };
+    static ar8030_cf x[LEN];
+    static ar8030_burst_wide b;
+    static uint8_t sent[2][AR8030_BYTES_WIDE];
+    static const float values[] = { NAN, INFINITY, -INFINITY };
+    static const int symbols[] = { 0, 1, 3, 26 };
+    const uint32_t seed = g_seed;
+    for (int mhz = 10; mhz <= 40; mhz *= 2) {
+        synthesize(mhz, 6, 25.0, 0.3, x, LEN, LEAD, sent);
+        assert(ar8030_receive_wide(mhz, x, LEN, LEAD + 60, 200, 0, &b) == 0);
+        for (size_t s = 0; s < sizeof symbols / sizeof symbols[0]; s++) {
+            const int at = LEAD + symbols[s] * sym_len(mhz) + sym_len(mhz) / 2 + 1;
+            const ar8030_cf was = x[at];
+            for (size_t v = 0; v < sizeof values / sizeof values[0]; v++) {
+                x[at] = (ar8030_cf){ values[v], was.im };
+                assert(ar8030_receive_wide(mhz, x, LEN, LEAD + 60, 200, 0, &b) == -1);
+                x[at] = (ar8030_cf){ was.re, values[v] };
+                assert(ar8030_receive_wide(mhz, x, LEN, LEAD + 60, 200, 0, &b) == -1);
+            }
+            x[at] = was;
+        }
+        const ar8030_cf first = x[LEAD + 1]; /* in symbol 0's prefix, before what is taken apart */
+        x[LEAD + 1] = (ar8030_cf){ NAN, NAN };
+        assert(ar8030_receive_wide(mhz, x, LEN, LEAD, 0, 0, &b) == 0 && b.mcs == 6);
+        x[LEAD + 1] = first;
+        static const int outside[] = { -1, 0, 1 }; /* before its first sample, and at the two after its last */
+        for (size_t i = 0; i < sizeof outside / sizeof outside[0]; i++) {
+            const int at = outside[i] < 0 ? LEAD - 1 : LEAD + burst_need(mhz) + outside[i];
+            const ar8030_cf was = x[at];
+            x[at] = (ar8030_cf){ NAN, NAN };
+            assert(ar8030_receive_wide(mhz, x, LEN, LEAD + 60, 200, 0, &b) == 0 && b.mcs == 6 && isfinite(b.sym0_fit));
+            x[at] = was;
+        }
+    }
+    g_seed = seed;
+}
+
 /* ar8030_rx_wide.h: symbol 0 begins within reach of at. The least coherence, 0.4, is not said there: a pin of the code. */
 static void test_receive_reach_and_coherence(void) {
     enum { SHIFT = 500, LEN = LEAD + SHIFT + 27 * 2176 + 400 };
@@ -241,6 +316,15 @@ static void test_mhz_switch_clears_tables(void) {
     assert(ar8030_receive_wide(20, x, LEN, LEAD + 60, 200, 0, &b) == 0 && b.mcs == 10);
 }
 
+/* Symbol 0 has every other place. Its signs come out as sent, not turned round, and all its power along them, as there is hardly any noise
+ * ("1 = clean"). */
+static void check_header(const ar8030_burst_wide *b, const ar8030_width *w) {
+    assert(b->sym0[0] == 0 && b->sym0[w->mid] == 0);
+    for (int t = 1; t < w->places; t++) assert(g_sym0[t] == 0 || b->sym0[t] == g_sym0[t]);
+    assert(b->sym0_fit > 0.95f && b->sym0_fit <= 1.0001f && b->marks_wrong == 0);
+    assert(b->coherence > 0.95f && b->coherence <= 1.0001f);
+}
+
 /* The prefixes tell the carrier only to a whole tone: at a half they may say either side of it. The search for the whole tone goes 2 either way,
  * so 2.5 tones are the most (a pin of the code: the header names no limit), and further off there is no burst rather than a wrong one. */
 static void test_carrier(void) {
@@ -257,6 +341,7 @@ static void test_carrier(void) {
                 assert(ar8030_receive_wide(mhz, x, LEN, LEAD + 60, 200, 0, &b) == 0);
                 assert(b.mcs == 8 && fabs(b.carrier - carrier) < 0.05);
                 assert(memcmp(b.data, sent, sizeof sent) == 0);
+                check_header(&b, ar8030_width_of(mhz));
             }
             for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
                 synthesize(mhz, 8, 27.0, side * bad[i], x, LEN, LEAD, sent);
@@ -283,7 +368,86 @@ static void run_burst(int mhz, int mcs, double snr) {
         for (int w = 0; w < words; w++) assert(b.fails[h][w] == 0);
         assert(memcmp(b.data[h], expect[h], (size_t)(words * k / 8)) == 0);
     }
-    (void)wd;
+    check_header(&b, wd);
+}
+
+static void decodes(int mhz, const ar8030_cf *x, int len, uint8_t sent[2][AR8030_BYTES_WIDE]) {
+    static ar8030_burst_wide b;
+    static uint32_t map[AR8030_WORDS_WIDE * L];
+    assert(ar8030_receive_wide(mhz, x, len, LEAD + 60, 200, 0, &b) == 0 && b.mcs == 6);
+    assert(b.words == ar8030_interleaver_wide(mhz, 6, map));
+    for (int h = 0; h < 2; h++)
+        for (int w = 0; w < b.words; w++) assert(b.fails[h][w] == 0);
+    assert(memcmp(b.data, sent, (size_t)2 * AR8030_BYTES_WIDE) == 0);
+}
+
+/* MCS 6 near its limit, and faded: a second path at 0.8 of the first (deep notches over the band), a stretch of symbols 10 dB
+ * down, all of it 80 dB down, and a tone 20 dB under the burst beside it. The levels and the tone's place are pins: no document names them,
+ * and a strong tone at some places costs a burst. */
+static void test_weak_and_faded(void) {
+    enum { LEN = LEAD + 27 * 2176 + 400, ECHO = 9 };
+    static ar8030_cf x[LEN];
+    static uint8_t sent[2][AR8030_BYTES_WIDE];
+    static const double carriers[] = { -1.8, -0.6, 0.3, 1.4 };
+    const uint32_t seed = g_seed;
+    g_seed = 0x51f0aa35u;
+    for (int mhz = 10; mhz <= 40; mhz *= 2) {
+        const int sym = sym_len(mhz);
+        for (size_t c = 0; c < sizeof carriers / sizeof carriers[0]; c++) {
+            synthesize(mhz, 6, 11.0, carriers[c], x, LEN, LEAD, sent);
+            decodes(mhz, x, LEN, sent);
+            synthesize(mhz, 6, 24.0, carriers[c], x, LEN, LEAD, sent);
+            for (int i = LEN - 1; i >= ECHO; i--) x[i].re += 0.8f * x[i - ECHO].re, x[i].im += 0.8f * x[i - ECHO].im;
+            decodes(mhz, x, LEN, sent);
+            synthesize(mhz, 6, 22.0, carriers[c], x, LEN, LEAD, sent);
+            for (int i = LEAD + 8 * sym; i < LEAD + 14 * sym; i++) x[i].re *= 0.316f, x[i].im *= 0.316f;
+            decodes(mhz, x, LEN, sent);
+            synthesize(mhz, 6, 14.0, carriers[c], x, LEN, LEAD, sent);
+            for (int i = 0; i < LEN; i++) x[i].re *= 1e-4f, x[i].im *= 1e-4f;
+            decodes(mhz, x, LEN, sent);
+            synthesize(mhz, 6, 25.0, carriers[c], x, LEN, LEAD, sent);
+            double power = 0.0;
+            for (int i = LEAD; i < LEAD + burst_need(mhz); i++) power += x[i].re * x[i].re + x[i].im * x[i].im;
+            const float loud = (float)sqrt(0.01 * power / burst_need(mhz));
+            for (int i = 0; i < LEN; i++) {
+                const double a = 2.0 * PI_D * 117.0 * i / ar8030_width_of(mhz)->fft;
+                x[i].re += loud * (float)cos(a), x[i].im += loud * (float)sin(a);
+            }
+            decodes(mhz, x, LEN, sent);
+        }
+    }
+    g_seed = seed;
+}
+
+/* Most of the band gone, the noise as strong as before: what is left of the pilots still agrees. A low-pass keeps about 0.4 of the band,
+ * then the noise is added, at about 20 dB under the whole burst's level. A pin: no document names a least band. */
+static void test_narrow_band_left(void) {
+    enum { LEN = LEAD + 27 * 2176 + 400, HALF = 64 };
+    static ar8030_cf x[LEN], y[LEN];
+    static ar8030_burst_wide b;
+    static uint8_t sent[2][AR8030_BYTES_WIDE];
+    float tap[2 * HALF + 1];
+    for (int k = -HALF; k <= HALF; k++) {
+        const double sinc = k ? sin(2.0 * PI_D * 0.17 * k) / (PI_D * k) : 2.0 * 0.17;
+        tap[k + HALF] = (float)(sinc * (0.54 + 0.46 * cos(PI_D * k / HALF)));
+    }
+    const uint32_t seed = g_seed;
+    g_seed = 0x2b7e1516u;
+    for (int mhz = 10; mhz <= 40; mhz *= 2) {
+        synthesize(mhz, 6, 200.0, 0.3, x, LEN, LEAD, sent);
+        double power = 0.0;
+        for (int i = LEAD; i < LEAD + burst_need(mhz); i++) power += x[i].re * x[i].re + x[i].im * x[i].im;
+        const float floor_size = (float)sqrt(power / burst_need(mhz) / 2.0 / 100.0);
+        for (int i = 0; i < LEN; i++) {
+            ar8030_cf sum = { floor_size * noise(), floor_size * noise() };
+            for (int k = -HALF; k <= HALF; k++)
+                if (i - k >= 0 && i - k < LEN) sum.re += tap[k + HALF] * x[i - k].re, sum.im += tap[k + HALF] * x[i - k].im;
+            y[i] = sum;
+        }
+        assert(ar8030_receive_wide(mhz, y, LEN, LEAD + 60, 200, 0, &b) == 0);
+        assert(b.coherence >= 0.4f && abs(b.at - LEAD) <= 10 && fabs(b.carrier - 0.3) < 0.05);
+    }
+    g_seed = seed;
 }
 
 static void test_mcs_matrix(void) {
@@ -319,11 +483,15 @@ static void test_lost_symbols(void) {
 int main(void) {
     test_receive_invalid_mhz();
     test_receive_buffer_edges();
+    test_receive_tones();
+    test_receive_not_finite();
     test_receive_no_sync();
     test_receive_reach_and_coherence();
     test_pair_passes();
     test_mhz_switch_clears_tables();
     test_carrier();
+    test_weak_and_faded();
+    test_narrow_band_left();
     test_mcs_matrix();
     test_lost_symbols();
     puts("ar8030_rx_wide_receive_test: ok");

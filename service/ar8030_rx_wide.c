@@ -133,6 +133,29 @@ static void channel(const ar8030_width *wd, const ar8030_cf (*y)[N], int dc, ar8
     }
 }
 
+/* A symbol's pilots along their signs: adds the sum's size to `got` and the pilots' sizes to `all`. None counts for more than the weakest of
+ * the largest quarter, or a few lone tones on pilot places would agree with themselves and pass for a burst. Up to three quarters
+ * of them may be faded to nothing before the rest count for nothing. */
+static void agreement(const ar8030_cf *y, const ar8030_cf *h, const uint16_t *pilots, const int8_t *signs, int np, double *got, double *all) {
+    ar8030_cf v[P], sum = { 0.0f, 0.0f };
+    float size[P], sorted[P];
+    for (int j = 0; j < np; j++) {
+        v[j] = conj_mul(h[pilots[j]], y[pilots[j]]);
+        size[j] = hypotf(v[j].re, v[j].im);
+        int k = j;
+        for (; k > 0 && sorted[k - 1] > size[j]; k--) sorted[k] = sorted[k - 1];
+        sorted[k] = size[j];
+    }
+    const float most = sorted[np - np / 4];
+    for (int j = 0; j < np; j++) {
+        const float cut = size[j] > most ? most / size[j] : 1.0f;
+        sum.re += signs[j] * cut * v[j].re;
+        sum.im += signs[j] * cut * v[j].im;
+        *all += cut * size[j];
+    }
+    *got += hypotf(sum.re, sum.im);
+}
+
 static int decode_half(int mhz, const ar8030_cf (*z)[N], const float weight[N], const float *size, int half, int pair_passes, const uint16_t *data, const uint8_t *in_phase,
                        const uint8_t *quadrature, ar8030_burst_wide *b) {
     static uint32_t map[AR8030_WORDS_WIDE * L];
@@ -216,26 +239,20 @@ int ar8030_receive_wide(int mhz, const ar8030_cf *x, int n, int at, int reach, i
     if (o < 0) return -1;
     for (int s = 0; s < 27; s++) {
         const int from = o + s * sym + w->cp / 2;
-        for (int i = 0; i < w->fft; i++) bins[s][i] = mul(x[from + i], turn(-2.0 * PI_D * eps * (from + i - o) / w->fft));
+        for (int i = 0; i < w->fft; i++) {
+            if (!isfinite(x[from + i].re) || !isfinite(x[from + i].im)) return -1;
+            bins[s][i] = mul(x[from + i], turn(-2.0 * PI_D * eps * (from + i - o) / w->fft));
+        }
         ar8030_fft(bins[s], w->fft);
     }
-    /* Which whole tone, by the pilots */
+    /* Which whole tone, by the pilots. It turns each symbol by its prefix further than the one before, and the header's three must agree */
     b->coherence = 0.0f;
     int whole = 0;
     for (int shift = -2; shift <= 2; shift++) {
-        for (int s = 0; s < 27; s++) for (int t = 0; t < places; t++) y[s][t] = mul(bins[s][(t - mid + shift + w->fft) % w->fft], turn(2.0 * PI_D * (t - mid) * (w->cp / 2) / w->fft));
+        for (int s = 0; s < 27; s++) for (int t = 0; t < places; t++) y[s][t] = mul(bins[s][(t - mid + shift + w->fft) % w->fft], turn(2.0 * PI_D * ((t - mid) * (w->cp / 2) - shift * s * w->cp) / w->fft));
         channel(w, (const ar8030_cf (*)[N])y, mid + own - shift, h);
         double got = 0.0, all = 1e-20;
-        for (int s = 0; s < 24; s++) {
-            ar8030_cf sum = { 0.0f, 0.0f };
-            for (int j = s * np; j < (s + 1) * np; j++) {
-                const ar8030_cf v = conj_mul(h[pilots[j]], y[3 + s][pilots[j]]);
-                sum.re += signs[j] * v.re;
-                sum.im += signs[j] * v.im;
-                all += hypotf(v.re, v.im);
-            }
-            got += hypotf(sum.re, sum.im);
-        }
+        for (int s = 0; s < 24; s++) agreement(y[3 + s], h, pilots + s * np, signs + s * np, np, &got, &all);
         if (got / all > b->coherence) b->coherence = (float)(got / all), whole = shift, memcpy(best_h, h, sizeof h);
     }
     if (b->coherence < 0.4f) return -1;
@@ -245,7 +262,7 @@ int ar8030_receive_wide(int mhz, const ar8030_cf *x, int n, int at, int reach, i
     for (int t = 0; t < places; t++) mean += (weight[t] = best_h[t].re * best_h[t].re + best_h[t].im * best_h[t].im) / places;
     for (int s = 0; s < 27; s++) {
         for (int t = 0; t < places; t++) {
-            const ar8030_cf v = conj_mul(best_h[t], mul(bins[s][(t - mid + whole + w->fft) % w->fft], turn(2.0 * PI_D * (t - mid) * (w->cp / 2) / w->fft)));
+            const ar8030_cf v = conj_mul(best_h[t], mul(bins[s][(t - mid + whole + w->fft) % w->fft], turn(2.0 * PI_D * ((t - mid) * (w->cp / 2) - whole * s * w->cp) / w->fft)));
             y[s][t] = (ar8030_cf){ v.re / (weight[t] + mean * 1e-3f), v.im / (weight[t] + mean * 1e-3f) };
         }
     }

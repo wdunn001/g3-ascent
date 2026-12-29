@@ -46,7 +46,7 @@ typedef struct {
     int    at;                  /* where symbol 0's prefix begins */
     float  carrier;             /* offset in tones */
     float  snr_db;              /* by the pilots */
-    float  coherence;           /* the pilots', 0..1 */
+    float  coherence;           /* the pilots', 0..1; none counts above the weakest of its symbol's largest quarter */
     int    marks_wrong;
     int8_t sym0[AR8030_PLACES_MOST]; /* symbol 0's signs, by place */
     float  sym0_fit;            /* its power along them, of all: 1 = clean */
@@ -55,7 +55,8 @@ typedef struct {
     uint8_t data[2][AR8030_BYTES_WIDE];      /* as sent, the scrambler taken off */
 } ar8030_burst_wide;
 
-/* `x`: 11.2 MS/s at 10 MHz, 22.4 at 20, 44.8 at 40, the link's carrier near 0. Symbol 0 begins within `reach` of `at`. Returns 0, or -1 if there is no such burst.
+/* `x`: 11.2 MS/s at 10 MHz, 22.4 at 20, 44.8 at 40, the link's carrier near 0. Symbol 0 begins within `reach` of `at`. Returns 0, or -1 if there is no such burst or
+ * a sample that it takes apart is not finite.
  * `pair_passes`: at most so many for a pair of words, 0: as the DSP (6). */
 int ar8030_receive_wide(int mhz, const ar8030_cf *x, int n, int at, int reach, int pair_passes, ar8030_burst_wide *b);
 
