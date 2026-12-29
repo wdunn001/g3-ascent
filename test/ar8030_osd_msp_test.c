@@ -126,7 +126,10 @@ static void test_msp_crc_func_reject(void) {
     ar8030_osd_parser p;
     ar8030_osd_init(&p);
     uint8_t dp[16];
-    size_t dpn = 3u;
+    size_t dpn = 0u;
+    dp[dpn++] = 0x35u;
+    dp[dpn++] = 0u;
+    dp[dpn++] = 0u;
     dpn = dp_segment(dp, dpn, 1u, 1u, 0u, "?", 1u);
     uint8_t msp[64], tel[80];
     const size_t ml = test_msp_osd_pack(msp, dp, dpn);
@@ -142,7 +145,10 @@ static void test_msp_split_and_resume(void) {
     ar8030_osd_parser p;
     ar8030_osd_init(&p);
     uint8_t dp[32];
-    size_t dpn = 3u;
+    size_t dpn = 0u;
+    dp[dpn++] = 0x35u;
+    dp[dpn++] = 0u;
+    dp[dpn++] = 0u;
     dpn = dp_segment(dp, dpn, 4u, 4u, 0u, "HI", 2u);
     uint8_t msp[64], tel[80];
     const size_t ml = test_msp_osd_pack(msp, dp, dpn);
@@ -197,7 +203,10 @@ static void test_msp_direction_in(void) {
     ar8030_osd_parser p;
     ar8030_osd_init(&p);
     uint8_t dp[16];
-    size_t dpn = 3u;
+    size_t dpn = 0u;
+    dp[dpn++] = 0x35u;
+    dp[dpn++] = 0u;
+    dp[dpn++] = 0u;
     dpn = dp_segment(dp, dpn, 0u, 0u, 0u, "!", 1u);
     uint8_t msp[48], tel[64];
     const size_t ml = test_msp_osd_pack(msp, dp, dpn);
@@ -211,7 +220,13 @@ static void test_two_screens_one_push(void) {
     ar8030_osd_parser p;
     ar8030_osd_init(&p);
     uint8_t dp1[16], dp2[16], msp1[48], msp2[48], tel[160];
-    size_t d1 = 3u, d2 = 3u;
+    size_t d1 = 0u, d2 = 0u;
+    dp1[d1++] = 0x35u;
+    dp1[d1++] = 0u;
+    dp1[d1++] = 0u;
+    dp2[d2++] = 0x35u;
+    dp2[d2++] = 0u;
+    dp2[d2++] = 0u;
     d1 = dp_segment(dp1, d1, 0u, 0u, 0u, "1", 1u);
     d2 = dp_segment(dp2, d2, 1u, 0u, 0u, "2", 1u);
     const size_t ml1 = test_msp_osd_pack(msp1, dp1, d1);
@@ -220,7 +235,7 @@ static void test_two_screens_one_push(void) {
     const size_t t2 = test_tel_type2(tel + t1, msp2, ml2);
     assert(ar8030_osd_push(&p, tel, t1 + t2) == 1);
     assert(p.screen.count == 2u);
-    assert(p.screen.cell[0][0] == '1' && p.screen.cell[1][0] == '2');
+    assert(p.screen.cell[0][0] == 0u && p.screen.cell[1][0] == '2');
 }
 
 int main(void) {

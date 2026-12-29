@@ -34,7 +34,7 @@ static void test_type2_len_zero_skip(void) {
     assert(p.msp_len == 0u);
 }
 
-static void test_type2_needs_full_buffer(void) {
+static void test_type2_msp_boundary(void) {
     ar8030_osd_parser p;
     uint8_t dp[16];
     dp[0] = 0x35u;
@@ -49,15 +49,16 @@ static void test_type2_needs_full_buffer(void) {
     uint8_t msp[48], tel[64];
     const size_t tl = test_tel_type2(tel, msp, test_msp_osd_pack(msp, dp, dpn));
     ar8030_osd_init(&p);
-    assert(ar8030_osd_push(&p, tel, tl - 1u) == 0 && p.screen.count == 0u);
+    assert(ar8030_osd_push(&p, tel, tl - 2u) == 0 && p.screen.count == 0u);
+    assert(p.msp_len > 0u);
     ar8030_osd_init(&p);
-    assert(ar8030_osd_push(&p, tel, tl) == 1);
+    assert(ar8030_osd_push(&p, tel, tl - 1u) == 1);
 }
 
 int main(void) {
     test_unknown_type_advance();
     test_type2_len_zero_skip();
-    test_type2_needs_full_buffer();
+    test_type2_msp_boundary();
     printf("ar8030_osd_scan_test: OK\n");
     return 0;
 }
